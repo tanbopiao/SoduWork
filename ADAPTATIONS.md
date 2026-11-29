@@ -17,14 +17,17 @@
 | 2026-11-29 | `hub-backend/app/services/task_acceptance_review.py` | 复核与执行同账号门禁（off/warn/enforce 三档） | #429 |
 | 2026-11-29 | `hub-backend/app/services/review_nudge.py` | 验收停滞超 24 小时自动催办干系人（每任务 24 小时节流） | 内部深扫 |
 | 2026-11-29 | `hub-backend/app/services/gateway_compat.py` 等 | 讯飞兼容网关适配：纯文本数组内容折叠、max_tokens 上限收敛、流式补发终止标记 | #348 |
+| 2026-11-29 | `hub-backend/app/services/acceptance_evidence_refs.py` 等 | 验收报告证据引用对齐 #572 冻结格式：`checks[].evidenceRefs` 采用 `{kind, ref, fingerprint}`（可选 `note`）线格式，未知、跨任务或指纹变化的引用在写入决策前失败；上下文下发 `evidenceRefOptions`；直验重试中省略字段与空数组等价 | #572 |
 
 新增文件（本仓库原创）：
 
 - `hub-backend/app/services/ingest_auth.py`
 - `hub-backend/app/services/review_nudge.py`
 - `hub-backend/app/services/gateway_compat.py`
+- `hub-backend/app/services/acceptance_evidence_refs.py`
 - `hub-backend/migrations/versions/0098_integration_ingest_token_hash.py`
 - `hub-backend/test_ingest_token_hash.py`、`test_review_heterogeneity.py`、`test_review_nudge.py`、`test_gateway_compat.py`
+- `hub-backend/tests/test_acceptance_evidence_refs.py`
 
 修改过的上游文件以 git 历史为准（分支 `internal/evidence-hardening` 起点的差异即本仓库全部改动）。
 
