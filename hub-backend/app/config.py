@@ -82,6 +82,9 @@ class Settings(BaseSettings):
     offline_after_seconds: int = 30
     # IM ingress and its worker require an explicit deployment opt-in.
     im_enabled: bool = False
+    # Acceptance review independence: off | warn | enforce. enforce rejects acceptance
+    # decisions submitted by the same account that executed the task; warn logs only.
+    review_heterogeneity_mode: str = "off"
     # Rolling client migration only. ``false`` rejects legacy device headers.
     # New clients always use short-lived Device sessions regardless of this flag.
     device_auth_compat: bool = True

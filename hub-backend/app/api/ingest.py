@@ -37,8 +37,8 @@ async def ingest(
 async def _integration_by_token(session: AsyncSession, token: str | None) -> Integration:
     if not token:
         raise HTTPException(status_code=401, detail="缺少 ingest token（X-Ingest-Token / X-Gitlab-Token）")
-    res = await session.execute(select(Integration).where(Integration.ingest_token == token))
-    integ = res.scalar_one_or_none()
+    from ..services.ingest_auth import integration_by_ingest_token
+    integ = await integration_by_ingest_token(session, token)
     if integ is None:
         raise HTTPException(status_code=401, detail="无效的 ingest token")
     if not integ.enabled:

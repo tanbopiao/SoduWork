@@ -4,6 +4,7 @@ shared approval writes.
 from __future__ import annotations
 
 import asyncio
+import logging
 import weakref
 
 from fastapi import HTTPException
@@ -14,6 +15,25 @@ from ..schemas import attachment_to_api
 from . import approval_routing, delivery_bundle, gate_contract, release_control, requirement_review_access, task_access
 
 _locks = weakref.WeakValueDictionary()
+log = logging.getLogger("uvicorn.error")
+
+
+def heterogeneity_gate(task, actor):
+    """Review independence: the executor account should not decide its own acceptance.
+
+    The deep-scan found review independence was only a convention. This gate makes the
+    account-level "same writer reviews" case configurable: warn logs, enforce rejects.
+    Model-level heterogeneity (different review harness) stays a deployment concern.
+    """
+    if str(task.assignee_user_id or "") != str(actor.id):
+        return
+    from ..config import get_settings
+    mode = (get_settings().review_heterogeneity_mode or "off").strip().lower()
+    if mode == "enforce":
+        raise HTTPException(409, "复核与执行不能是同一账号：请改由其他复核账号或人工完成验收")
+    if mode == "warn":
+        log.warning("验收复核与执行同账号 task=%s actor=%s（review_heterogeneity_mode=warn）",
+                    task.id, actor.id)
 
 
 async def _identity(session, client, tid, *, lock=False):
@@ -173,6 +193,7 @@ async def _apply(session, client, tid, body):
         raise HTTPException(403, "这项验收未分配给你")
     if task.status == "cancel" or task.archived_at:
         raise HTTPException(409, "已取消或归档的需求不能自动验收")
+    heterogeneity_gate(task, actor)
     expected = request.id if request else "direct:" + tid
     saved = dict(dict(dict(request.context or {}).get("aiAcceptanceReports") or {}).get(actor.id) or {}) if request else {}
     direct_retry = (body.get("approvalId") == "direct:" + tid and

@@ -224,8 +224,8 @@ async def current_integration(
     """Resolve an integration from its X-Ingest-Token for ingest and webhook authentication."""
     if not x_ingest_token:
         raise HTTPException(status_code=401, detail="缺少 X-Ingest-Token")
-    res = await session.execute(select(Integration).where(Integration.ingest_token == x_ingest_token))
-    integ = res.scalar_one_or_none()
+    from .services.ingest_auth import integration_by_ingest_token
+    integ = await integration_by_ingest_token(session, x_ingest_token)
     if integ is None:
         raise HTTPException(status_code=401, detail="无效的 ingest token")
     if not integ.enabled:

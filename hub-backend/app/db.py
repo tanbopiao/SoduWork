@@ -279,6 +279,7 @@ _WANT_COLUMNS = {
         ("repository_sync_count", "INTEGER DEFAULT 0"),
 
         ("last_ingest_at", "{ts}"),
+        ("ingest_token_hash", "VARCHAR(64)"),
     ],
 }
 

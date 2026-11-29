@@ -52,20 +52,23 @@ async def create_integration(
     session: AsyncSession, name: str, type_: str = "generic", config: dict | None = None
 ) -> dict:
     from . import scm_support
+    from .ingest_auth import ingest_token_digest
     normalized_type, normalized_config = _validate_integration_config(type_, config)
     scm_support.require_active(normalized_type)
     name = name.strip()
     await catalog_names.require_available(session, models.Integration, name, "集成名已存在")
+    token = _new_ingest_token()
     integ = models.Integration(
         name=name,
         type=normalized_type,
         config=normalized_config,
-        ingest_token=_new_ingest_token(),
+        ingest_token=None,
+        ingest_token_hash=ingest_token_digest(token),
     )
     session.add(integ)
     await session.commit()
     await session.refresh(integ)
-    return integration_to_api(integ, reveal_token=True)
+    return integration_to_api(integ, reveal_token=True, token_value=token)
 
 
 async def list_integrations(session: AsyncSession) -> list[dict]:
@@ -116,13 +119,16 @@ async def update_integration(
 
 async def rotate_integration_token(session: AsyncSession, iid: str) -> dict | None:
     """Generate a replacement credential and reveal it in this response only."""
+    from .ingest_auth import ingest_token_digest
     i = await session.get(models.Integration, iid)
     if i is None:
         return None
-    i.ingest_token = _new_ingest_token()
+    token = _new_ingest_token()
+    i.ingest_token = None
+    i.ingest_token_hash = ingest_token_digest(token)
     await session.commit()
     await session.refresh(i)
-    return integration_to_api(i, reveal_token=True)
+    return integration_to_api(i, reveal_token=True, token_value=token)
 
 
 # Integration bindings.

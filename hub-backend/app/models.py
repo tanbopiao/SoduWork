@@ -397,6 +397,9 @@ class Integration(Base):
     name: Mapped[str] = mapped_column(String(64))
     config: Mapped[dict] = mapped_column(JSON, default=dict)
     ingest_token: Mapped[str | None] = mapped_column(String(64), default=None, index=True)
+    # SHA-256 of the active ingest token. Tokens are stored hashed; plaintext exists only in
+    # the create/rotate response. Legacy rows keep the plaintext column until first use.
+    ingest_token_hash: Mapped[str | None] = mapped_column(String(64), default=None, index=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     cursor: Mapped[dict] = mapped_column(JSON, default=dict)
     # Latest pull result, or latest receipt time for push/webhook integrations.

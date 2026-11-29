@@ -223,6 +223,7 @@ async def lifespan(app: FastAPI):
     from .services import task_rework
     from .services import account_mail, account_privacy, task_notifications
     from .services import im_worker
+    from .services import review_nudge
     factories = [
         ("account_mail", account_mail.worker_loop),
         ("account_privacy", account_privacy.tick_loop),
@@ -232,6 +233,7 @@ async def lifespan(app: FastAPI):
         ("repository_catalog", repository_catalog.sync_loop),
         ("repository_issues", repository_issue_worker.tick_loop),
         ("dispatch_reconcile", dispatch_reconcile.tick_loop),
+        ("review_nudge", review_nudge.tick_loop),
         ("queued_dispatch_lease", queued_dispatch_lease.tick_loop),
         ("cloud_recovery", cloud_recovery.tick_loop),
         ("artifact_reconcile", artifact_staging.sweep_loop),

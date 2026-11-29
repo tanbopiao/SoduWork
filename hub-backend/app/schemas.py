@@ -453,7 +453,8 @@ class ClientPairBody(BaseModel):
 
 
 def integration_to_api(i, stats: dict | None = None,
-                       *, reveal_token: bool = False) -> dict[str, Any]:
+                       *, reveal_token: bool = False,
+                       token_value: str | None = None) -> dict[str, Any]:
     cfg = dict(i.config or {})
     if "token" in cfg:
         cfg["token"] = "***"  # Mask any credential accidentally present in config; normal secrets stay outside persisted config.
@@ -480,7 +481,8 @@ def integration_to_api(i, stats: dict | None = None,
         "enabled": i.enabled,
         "config": cfg,
         "cursor": i.cursor or {},  # Pull cursor status, including updated_after.
-        "ingestTokenSet": bool(str(i.ingest_token or "").strip()),
+        "ingestTokenSet": bool(str(i.ingest_token or "").strip()
+                               or str(getattr(i, "ingest_token_hash", None) or "").strip()),
         "createdAt": _ms(i.created_at),
         # Administrative health state: normal, error, or never.
         "lastPullAt": _ms(getattr(i, "last_pull_at", None)),
@@ -498,8 +500,8 @@ def integration_to_api(i, stats: dict | None = None,
 
         "lastIngestAt": _ms(getattr(i, "last_ingest_at", None)),
     }
-    if reveal_token and i.ingest_token:
-        d["ingestToken"] = i.ingest_token
+    if reveal_token and (token_value or i.ingest_token):
+        d["ingestToken"] = token_value or i.ingest_token
     if stats:
         d.update(stats)
     return d
