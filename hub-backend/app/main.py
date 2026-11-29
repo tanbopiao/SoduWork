@@ -256,7 +256,10 @@ async def lifespan(app: FastAPI):
     if bus.enabled:
         bg.append(_spawn_bg(cluster_control.supervise(factories), "cluster-supervisor"))
     else:
-        bg.extend(_spawn_bg(factory(), name) for name, factory in factories)
+        # Single-process deployments get the same self-healing as the cluster
+        # supervisor: a loop that dies with an exception restarts with backoff.
+        from .services import loop_guard
+        bg.extend(loop_guard.spawn(factory, name) for name, factory in factories)
     try:
         yield
     finally:
@@ -377,13 +380,16 @@ async def healthz():
     version = os.environ.get("SODUWORK_HUB_VERSION", "").strip()
     # Monitor rework lastOkAt and pending counts for a stalled retry loop or growing backlog.
     # These health observations are per process in multi-worker deployments.
+    from .services import loop_guard
     return {"ok": True, "service": settings.service_name,
             "version": version if version and version != "dev" else release or settings.version,
             "apiVersion": settings.version,
             "commit": release,
             "releaseTag": os.environ.get("SODUWORK_RELEASE_TAG", "").strip(),
             "deployedAt": os.environ.get("SODUWORK_DEPLOY_AT", ""),
-            "rework": task_rework.loop_health}
+            "rework": task_rework.loop_health,
+            # Post-install guard: per-loop liveness for every supervised background loop.
+            "loops": loop_guard.snapshot()}
 
 
 @app.get("/readyz", tags=["meta"])

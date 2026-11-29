@@ -24,6 +24,7 @@
 | 2026-11-29 | `hub-backend/app/services/release_control.py` 等 | 审批单跨进程竞态加固（纪律补齐一档）：`ensure_request` 入口持任务写锁（直连调用方——工作流节点、手工提交——原先不持锁，多 worker 下可对同一版本重复开活跃门）；`ApprovalRequest` 增加部分唯一索引（迁移 0101，仅约束 pending 状态，取消/撤销单留在索引外保证后续轮次可重开），迁移先保守清重（同键保留最新一张）；合并路径既有 resource_leases 租约、候选创建既有 lock_task，维持不变 | 纪律补齐 |
 | 2026-11-29 | `hub-backend/app/services/release_control.py`、`workflow_control.py` | 撤回路径事务边界收拢（纪律补齐一档·事务边界试点）：`revoke_approval` 与 `_stop_executors` 沿用仓库既有 `commit: bool = True` 关键字模式；原先 `_stop_executors` 在撤回事务中途提交，会把已撤销的审批单、产物状态回退与事件先落库，若随后 `_begin_rework` 失败即留下「已撤销但未返工」的半程状态——现撤销、执行器停止记录与返工重排共享一个事务，组合调用方传 `commit=False` 自持提交权；取消流程 `cancel_run` 默认行为不变 | 纪律补齐 |
 | 2026-11-29 | `hub-backend/app/services/rbac.py` 等 | 租户判断收拢（纪律补齐二档）：组织范围断言收进 `rbac.assert_org_in_scope`（资源门：超管放行、无主资源视为全局放行、其余须在管辖子树内）与 `rbac.assert_user_in_scope`（用户门：无部门账号属公司级，部门管理员不可管理）两个统一入口，admin.py 私有助手改为薄委托；迁移六个语义完全匹配的散落判断（admin_projects 项目仓库列表、plugin_activity、identity 账号创建、reports 团队简报、work_catalog、quotas 成员额度）；查询过滤式用法与语义不同的点位（admin_schedules 无主即隐藏、mcp_management 仅全局可审）保留原样并已定性；新测试 4 例钉住两种政策 | 纪律补齐 |
+| 2026-11-29 | `hub-backend/app/services/loop_guard.py`（新增）、`app/main.py` | 后台循环装后守护（纪律补齐二档）：集群模式本有监督重启，单进程模式下后台循环异常退出只记日志、等人救火——新增 loop_guard 统一守护：循环异常退出按指数退避（30s 起、300s 封顶）自动重启，正常退出（功能关闭类）不重启；/healthz 新增 loops 字段逐循环上报状态（ok/degraded/restarting/stopped）与聚合分级（ok/degraded/failing），停摆即健康页可见；新测试 5 例覆盖重启自愈、正常退出不重启、三级分级 | 纪律补齐 |
 
 新增文件（本仓库原创）：
 
@@ -36,7 +37,7 @@
 - `hub-backend/migrations/versions/0099_run_quality_report.py`
 - `hub-backend/migrations/versions/0100_approval_decision_actor_unique.py`
 - `hub-backend/test_ingest_token_hash.py`、`test_review_heterogeneity.py`、`test_review_nudge.py`、`test_gateway_compat.py`
-- `hub-backend/tests/test_acceptance_evidence_refs.py`、`hub-backend/tests/test_run_quality.py`、`hub-backend/tests/test_revoke_commit_boundary.py`、`hub-backend/tests/test_org_scope_gate.py`
+- `hub-backend/tests/test_acceptance_evidence_refs.py`、`hub-backend/tests/test_run_quality.py`、`hub-backend/tests/test_revoke_commit_boundary.py`、`hub-backend/tests/test_org_scope_gate.py`、`hub-backend/tests/test_loop_guard.py`、`hub-backend/app/services/loop_guard.py`
 
 修改过的上游文件以 git 历史为准（分支 `internal/evidence-hardening` 起点的差异即本仓库全部改动）。
 
