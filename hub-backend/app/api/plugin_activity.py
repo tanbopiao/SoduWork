@@ -22,9 +22,8 @@ async def plugin_activity(
     plugin = await session.get(am.Plugin, plugin_id)
     if plugin is None:
         raise HTTPException(status_code=404, detail="插件不存在")
-    scope = await rbac.scope_org_ids(session, user)
-    if scope is not None and plugin.org_id is not None and plugin.org_id not in scope:
-        raise HTTPException(status_code=403, detail="这个插件不在你的组织范围内")
+    await rbac.assert_org_in_scope(session, user, plugin.org_id,
+                                   detail="这个插件不在你的组织范围内")
     binding_ids = list((await session.execute(select(am.PluginBinding.id).where(
         am.PluginBinding.plugin_id == plugin.id
     ))).scalars().all())

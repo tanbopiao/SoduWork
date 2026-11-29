@@ -103,8 +103,7 @@ async def generate_reports(
 
     full_scope = await rbac.scope_org_ids(session, user)
     focus = str(body.get("orgId") or user.org_id or "")
-    if focus and full_scope is not None and focus not in full_scope:
-        raise HTTPException(status_code=403, detail="该团队不在你的管理范围内")
+    await rbac.assert_org_in_scope(session, user, focus, detail="该团队不在你的管理范围内")
     target_scope = await rbac.subtree_org_ids(session, focus) if focus else full_scope
     if full_scope is not None:
         target_scope = set(target_scope or set()) & set(full_scope)

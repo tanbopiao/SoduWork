@@ -234,9 +234,7 @@ async def managed_member(session, user, uid, *, lock=False):
     member = await session.get(User, uid, with_for_update=lock, populate_existing=lock)
     if member is None or member.account_deleted_at:
         raise HTTPException(404, "用户不存在")
-    scope = await rbac.scope_org_ids(session, user)
-    if scope is not None and member.org_id not in scope:
-        raise HTTPException(403, "只能管理自己管辖部门的额度")
+    await rbac.assert_user_in_scope(session, user, member, detail="只能管理自己管辖部门的额度")
     return member
 
 

@@ -171,19 +171,12 @@ async def _visible_client_ids(session: AsyncSession, user: User) -> set[str] | N
 
 
 async def _assert_org_in_scope(session: AsyncSession, user: User, org_id: str | None):
-    if user.is_super or not org_id:
-        return
-    scope = await rbac.scope_org_ids(session, user)
-    if scope is not None and org_id not in scope:
-        raise HTTPException(status_code=403, detail="只能在自己管辖的部门内操作")
+    """Thin delegate; the canonical tenant gate lives in services.rbac."""
+    await rbac.assert_org_in_scope(session, user, org_id)
 
 
 async def _assert_user_in_scope(session: AsyncSession, user: User, target: User):
-    if user.is_super:
-        return
-    scope = await rbac.scope_org_ids(session, user)
-    if scope is not None and target.org_id not in scope:
-        raise HTTPException(status_code=403, detail="无权管理该用户")
+    await rbac.assert_user_in_scope(session, user, target)
 
 
 async def _assert_client_in_scope(session: AsyncSession, user: User, client: Client):

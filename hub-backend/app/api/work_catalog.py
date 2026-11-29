@@ -38,9 +38,7 @@ async def _target_org(
         if await session.get(models.OrgUnit, target) is None:
             raise HTTPException(status_code=404, detail="组织不存在")
         return target
-    scope = await rbac.scope_org_ids(session, user)
-    if scope is not None and target not in scope:
-        raise HTTPException(status_code=403, detail="只能配置自己管辖的组织")
+    await rbac.assert_org_in_scope(session, user, target, detail="只能配置自己管辖的组织")
     return target
 
 

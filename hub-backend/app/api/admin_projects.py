@@ -290,9 +290,8 @@ async def list_repos(pid: str, user: User = Depends(require_perm("task.view")),
     project = await session.get(Project, pid)
     if project is None:
         raise HTTPException(status_code=404, detail="项目不存在")
-    scope = await rbac.scope_org_ids(session, user)
-    if scope is not None and project.org_id is not None and project.org_id not in scope:
-        raise HTTPException(status_code=403, detail="这个项目不在你的组织范围内")
+    await rbac.assert_org_in_scope(session, user, project.org_id,
+                                   detail="这个项目不在你的组织范围内")
     query = select(Repo).where(Repo.project_id == pid)
     if not includeManaged:
         if project.is_archived or project.data_source == "test":

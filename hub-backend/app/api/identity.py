@@ -21,9 +21,8 @@ async def _assert_default_assignment(session: AsyncSession, user: User, body: di
         return
     org_id = body.get("defaultOrgId", row.default_org_id if row else None) or None
     role_id = body.get("defaultRoleId", row.default_role_id if row else None) or None
-    scope = await rbac.scope_org_ids(session, user)
-    if org_id and scope is not None and org_id not in scope:
-        raise HTTPException(status_code=403, detail="只能把新账号放进自己管理的部门")
+    await rbac.assert_org_in_scope(session, user, org_id,
+                                   detail="只能把新账号放进自己管理的部门")
     if role_id:
         role = await session.get(Role, role_id)
         own = set(getattr(user, "_perms", set()))

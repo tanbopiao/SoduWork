@@ -2,6 +2,7 @@
 other users are scoped to their organization subtree. Clients inherit organization through
 user_ref.
 """
+from fastapi import HTTPException
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import String, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -182,6 +183,36 @@ async def scoped_user_ids(session: AsyncSession, scope: set[str] | None) -> set[
         return set()
     res = await session.execute(select(models.User.id).where(models.User.org_id.in_(scope)))
     return {r[0] for r in res.all()}
+
+
+async def assert_org_in_scope(session: AsyncSession, user: models.User, org_id: str | None,
+                              *, detail: str = "只能在自己管辖的部门内操作") -> None:
+    """Unified tenant gate for org-scoped resources.
+
+    Super administrators pass. An unscoped resource (no org_id) is global and passes
+    for everyone. Otherwise the resource org must sit inside the user's management
+    subtree. This is the single entry point for resource scope checks; query filters
+    that shape list results keep using scope_org_ids directly.
+    """
+    if user.is_super or not org_id:
+        return
+    scope = await scope_org_ids(session, user)
+    if scope is not None and org_id not in scope:
+        raise HTTPException(status_code=403, detail=detail)
+
+
+async def assert_user_in_scope(session: AsyncSession, user: models.User, target: models.User,
+                               *, detail: str = "无权管理该用户") -> None:
+    """Unified tenant gate for managing another user.
+
+    Unlike resources, an unbound target user (no org) is company-level and must not be
+    administered by organization-scoped accounts, so a missing target org denies access.
+    """
+    if user.is_super:
+        return
+    scope = await scope_org_ids(session, user)
+    if scope is not None and target.org_id not in scope:
+        raise HTTPException(status_code=403, detail=detail)
 
 
 # Organization structure.
