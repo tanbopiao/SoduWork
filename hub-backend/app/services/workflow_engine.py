@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import weakref
 from datetime import timedelta, timezone
 
 from sqlalchemy import or_, select, update
@@ -21,6 +20,22 @@ from . import (agent_route_selection, ai_exec, ai_prompts, deployments, environm
                task_assignment, task_code_targets, workflow_context, workflow_contracts,
                workflow_control, resource_leases,
                workflow_inputs)
+from .workflow_states import (
+    _ACTIVE,
+    _DONE,
+    _OUTBOX_BATCH,
+    _RETRYABLE,
+    _RunnerCapacityBusy,
+    _WORKFLOW_LEASE_SECONDS,
+    _WORKFLOW_OWNER,
+    _capacity_retry_delay,
+    _latest_nodes,
+    _nodes,
+    _review_material,
+    _schedule_lock,
+    _version,
+    _when_matches,
+)
 from .workflow_delivery import (
     _REWORK_FEEDBACK_MAX,
     _completion_decision,
@@ -45,35 +60,6 @@ from .workflow_runs import (
 )
 
 log = logging.getLogger("uvicorn.error")
-_DONE = {"succeeded", "skipped"}
-_ACTIVE = {"queued", "dispatching", "running", "waiting_human", "waiting_external"}
-_RETRYABLE = {"failed", "rework"}
-_SCHEDULE_LOCKS: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
-_WORKFLOW_OWNER = resource_leases.default_owner("workflow")
-_WORKFLOW_LEASE_SECONDS = 15 * 60
-_OUTBOX_BATCH = 20
-
-
-class _RunnerCapacityBusy(RuntimeError):
-    """Temporary scheduling pressure, not a workflow/node failure."""
-
-    def __init__(self, message: str, capacity: dict | None = None):
-        super().__init__(message)
-        self.capacity = dict(capacity or {})
-
-
-def _capacity_retry_delay(attempts: int) -> int:
-    """Short bounded backoff while a Runner slot is busy."""
-    return min(30, 5 * (2 ** min(max(0, int(attempts)), 3)))
-
-
-def _schedule_lock(run_id: str) -> asyncio.Lock:
-    """Serialize one run in-process without retaining a lock for every historical run."""
-    lock = _SCHEDULE_LOCKS.get(run_id)
-    if lock is None:
-        lock = asyncio.Lock()
-        _SCHEDULE_LOCKS[run_id] = lock
-    return lock
 
 
 
@@ -87,56 +73,6 @@ _validate = workflow_inputs.validate
 
 
 
-async def _version(session: AsyncSession, run: am.WorkflowRun) -> am.PluginVersion:
-    version = await session.get(am.PluginVersion, run.plugin_version_id)
-    if version is None:
-        raise ValueError("插件版本已不存在")
-    return version
-
-
-def _nodes(version: am.PluginVersion) -> list[dict]:
-    return list(dict(version.workflow or {}).get("nodes") or [])
-
-
-async def _latest_nodes(session: AsyncSession, run_id: str) -> dict[str, am.NodeRun]:
-    rows = list((await session.execute(select(am.NodeRun).where(
-        am.NodeRun.run_id == run_id
-    ).order_by(am.NodeRun.attempt, am.NodeRun.created_at))).scalars().all())
-    out = {}
-    for row in rows:
-        out[row.node_key] = row
-    return out
-
-
-async def _review_material(session: AsyncSession, run: am.WorkflowRun,
-                           version: am.PluginVersion, node: dict) -> tuple[list[str], str]:
-    """Collect all successful upstream office outputs for one human gate."""
-    latest = await _latest_nodes(session, run.id)
-    upstream = set(workflow_contracts.dependency_keys(version.workflow, node))
-    refs, texts = [], []
-    for definition in _nodes(version):
-        key = str(definition.get("key") or "")
-        row = latest.get(key)
-        if key not in upstream or row is None or row.state not in _DONE:
-            continue
-        output = dict(row.output or {})
-        receipt = dict(output.get("outputReceipt") or {})
-        ref = str(output.get("ref") or receipt.get("ref") or "").strip()
-        text = str(receipt.get("text") or "").strip()
-        if ref and ref not in refs:
-            refs.append(ref)
-        if text and text not in texts:
-            texts.append(text)
-    return refs, "\n\n".join(texts)[:20000]
-
-
-def _when_matches(node: dict, latest: dict[str, am.NodeRun]) -> bool:
-    when = dict(dict(node.get("config") or {}).get("when") or {})
-    if not when:
-        return True
-    source = latest.get(str(when.get("node") or ""))
-    return (source is not None and source.state == "succeeded" and "value" in (source.output or {})
-            and source.output["value"] == when.get("equals"))
 
 
 async def _schedule(session: AsyncSession, run: am.WorkflowRun) -> None:
