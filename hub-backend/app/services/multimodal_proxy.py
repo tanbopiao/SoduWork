@@ -12,6 +12,7 @@ import logging
 import re
 
 from . import model_transport, model_errors, responses_vision
+from . import gateway_compat
 from .vision_policy import adapter_configured, IMAGE_UNSUPPORTED
 
 log = logging.getLogger('uvicorn.error')
@@ -42,6 +43,9 @@ def image_rejected(error: model_errors.UpstreamError) -> bool:
 async def open_request(conf: dict, path: str, payload: dict, analyze):
     """Open a response without consuming it; caller owns streaming and close."""
     field = 'messages' if path == '/chat/completions' else 'input'
+    # Gateway-specific request adaptation happens before any routing decision;
+    # collapsing text-only arrays never removes images, so vision detection is unaffected.
+    payload = gateway_compat.normalize_request(conf, payload, field)
 
     async def send(body):
         return await model_transport.open_response(

@@ -31,6 +31,7 @@ from ..services import (
     model_transport,
     model_errors,
     multimodal_proxy,
+    gateway_compat,
     vision_router,
     model_capabilities,
     runtime_telemetry,
@@ -169,11 +170,17 @@ def _err(status: int, msg: str, upstream: str = "") -> JSONResponse:
     return JSONResponse(status_code=status, content=body)
 
 
-async def _stream_upstream_response(resp, outcome=None):
-    """Forward bytes unchanged; never pretend a truncated stream completed."""
+async def _stream_upstream_response(resp, outcome=None, *, sse_compat=False):
+    """Forward bytes unchanged; never pretend a truncated stream completed.
+
+    With sse_compat, partial SSE events are buffered and emitted whole, and
+    usage-bearing events lacking a terminal marker are stamped finish_reason
+    "stop" so strict clients do not reconnect forever (gateway_compat, #348).
+    """
     iterator = resp.chunks().__aiter__()
     pending = None
     boundary, tail = True, b""
+    buffer = b""
     try:
         while True:
             pending = asyncio.create_task(anext(iterator))
@@ -190,10 +197,21 @@ async def _stream_upstream_response(resp, outcome=None):
                 tail = (tail + chunk)[-4:]
                 # Never insert a comment into a partially transmitted SSE event.
                 boundary = tail.endswith(b"\n\n") or tail.endswith(b"\r\n\r\n")
+            if sse_compat:
+                if chunk:
+                    events, buffer = gateway_compat.normalize_stream_chunk(buffer, chunk)
+                    if events:
+                        yield events
+                        boundary = not buffer
+                continue
             yield chunk
+        if sse_compat and buffer:
+            yield gateway_compat.flush_stream_tail(buffer)
     except model_errors.UpstreamError as exc:
         if outcome is not None:
             outcome["streamError"] = exc.status
+        if sse_compat and buffer:
+            yield gateway_compat.flush_stream_tail(buffer)
         yield _in_stream_error_frame(exc)
     finally:
         if pending is not None:
@@ -334,7 +352,8 @@ class _OwnedStreamingResponse(StreamingResponse):
             await self.body_iterator.aclose()
 
 
-async def _open_then_stream(request: Request, open_call, *, responses: bool = False) -> StreamingResponse:
+async def _open_then_stream(request: Request, open_call, *, responses: bool = False,
+                            sse_compat: bool = False) -> StreamingResponse:
     """Emit SSE heartbeats while opening upstream, then forward its body unchanged. Disconnects
     cancel opening; cleanup releases sockets and capacity leases idempotently. Opening failures
     become in-stream errors under HTTP 200. Record opening timings in logs because
@@ -362,7 +381,7 @@ async def _open_then_stream(request: Request, open_call, *, responses: bool = Fa
                 opened.timing["mode"] = "stream"
             log.info("[ai-proxy] upstream open ok openMs=%.1f",
                      (time.perf_counter() - started) * 1000)
-            upstream = _stream_upstream_response(opened, holder)
+            upstream = _stream_upstream_response(opened, holder, sse_compat=sse_compat)
             async for chunk in upstream:
                 yield chunk
             completed = True
@@ -861,7 +880,8 @@ async def chat_completions(
     if stream:
         # Send SSE heartbeats while awaiting upstream headers; see _open_then_stream.
         return await _open_then_stream(request, lambda: model_transport.until_disconnect(
-            request, multimodal_proxy.open_request(conf, "/chat/completions", payload, _observe)))
+            request, multimodal_proxy.open_request(conf, "/chat/completions", payload, _observe)),
+            sse_compat=gateway_compat.is_spark(conf))
 
     try:
         resp = await model_transport.until_disconnect(request,

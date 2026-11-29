@@ -1,0 +1,34 @@
+# 来源与适配清单（ADAPTATIONS）
+
+本仓库基于开源项目 **SoduWork**（上游：https://github.com/mdiri-ai/SoduWork ，MIT 协议，版权所有 2026 MDiRi）派生，遵循 MIT 协议保留原版权声明与许可文本（见根目录 `LICENSE`）。上游自带的 `NOTICE.md` 及其引用的第三方声明继续有效。
+
+## 与上游的关系
+
+- 本仓库为独立维护的适配版：上游的更新按需择优同步，不向上游提交任何变更。
+- 上游代码原样保留的部分，版权归上游所有；本仓库新增或修改的部分，归本仓库维护者所有。
+
+## 适配与修复台账
+
+以下改动均为本仓库自行维护，不对应上游的任何提交或 PR：
+
+| 日期 | 范围 | 内容 | 对应社区议题 |
+| --- | --- | --- | --- |
+| 2026-11-29 | `hub-backend/app/services/ingest_auth.py` 等 | 接入令牌改为哈希存储＋常量时间比对；存量明文令牌首次使用时原地升级 | 内部深扫 |
+| 2026-11-29 | `hub-backend/app/services/task_acceptance_review.py` | 复核与执行同账号门禁（off/warn/enforce 三档） | #429 |
+| 2026-11-29 | `hub-backend/app/services/review_nudge.py` | 验收停滞超 24 小时自动催办干系人（每任务 24 小时节流） | 内部深扫 |
+| 2026-11-29 | `hub-backend/app/services/gateway_compat.py` 等 | 讯飞兼容网关适配：纯文本数组内容折叠、max_tokens 上限收敛、流式补发终止标记 | #348 |
+
+新增文件（本仓库原创）：
+
+- `hub-backend/app/services/ingest_auth.py`
+- `hub-backend/app/services/review_nudge.py`
+- `hub-backend/app/services/gateway_compat.py`
+- `hub-backend/migrations/versions/0098_integration_ingest_token_hash.py`
+- `hub-backend/test_ingest_token_hash.py`、`test_review_heterogeneity.py`、`test_review_nudge.py`、`test_gateway_compat.py`
+
+修改过的上游文件以 git 历史为准（分支 `internal/evidence-hardening` 起点的差异即本仓库全部改动）。
+
+## 约定
+
+- 本台账随每次适配持续更新；只增不覆盖。
+- 涉及上游同名机制的修复，在台账中标注对应社区议题编号，便于溯源对照。
