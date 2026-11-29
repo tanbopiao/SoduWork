@@ -731,7 +731,7 @@ async def decide(session: AsyncSession, task: models.Task, actor, *, action: str
 
 
 async def revoke_approval(session: AsyncSession, task: models.Task, actor,
-                          request_id: str, note: str = "") -> dict:
+                          request_id: str, note: str = "", *, commit: bool = True) -> dict:
     """Revoke an approved request only before irreversible downstream merging or deployment,
     including in-progress deployment. Preserve historical decisions, mark the request revoked,
     and create new review attempts through workflow rework. Later changes require forward
@@ -865,14 +865,17 @@ async def revoke_approval(session: AsyncSession, task: models.Task, actor,
                 if r.node_type in ("ai", "ai_review") and (r.executor or {}).get("ref")]
         if refs:
             from . import workflow_control
-            await workflow_control._stop_executors(session, run_row, refs)
+            await workflow_control._stop_executors(session, run_row, refs, commit=commit)
         for r in running_rows:
             r.state, r.finished_at = "rework", _now()
         reworked = await workflow_engine._begin_rework(
             session, run_row, node_row,
             {"retryFrom": node_row.node_key, "maxRounds": 5},
             "审批撤回：" + note)
-    await session.commit()
+    # The revocation, its stop records and the rework reschedule share one
+    # transaction; composed callers pass commit=False and own the commit.
+    if commit:
+        await session.commit()
     return {"ok": True, "reworked": reworked,
             "request": request_api(req, await _decisions(session, req.id))}
 

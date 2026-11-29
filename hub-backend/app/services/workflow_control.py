@@ -150,7 +150,7 @@ async def _mark_cancelled(session: AsyncSession, run: am.WorkflowRun, actor: str
 
 
 async def _stop_executors(session: AsyncSession, run: am.WorkflowRun,
-                          executor_refs: list[dict]) -> list[dict]:
+                          executor_refs: list[dict], *, commit: bool = True) -> list[dict]:
     stopped = []
     if not executor_refs:
         return stopped
@@ -170,7 +170,10 @@ async def _stop_executors(session: AsyncSession, run: am.WorkflowRun,
     current["cancellation"] = {**dict(current.get("cancellation") or {}),
                                "stoppedExecutors": stopped}
     run.output = current
-    await session.commit()
+    # Composed callers (e.g. approval revocation) keep the commit so the stop
+    # record lands in the same transaction as the revocation itself.
+    if commit:
+        await session.commit()
     return stopped
 
 
