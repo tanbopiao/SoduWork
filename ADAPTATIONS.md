@@ -21,6 +21,7 @@
 | 2026-11-29 | `hub-backend/app/services/run_quality.py` 等 | 运行级质量评分钩子（#295 增量 A）：冻结线格式 `soduwork.run-quality/1`，评分方提交逐项评分并对齐任务已冻结的验收标准，与人工评价并列持久化、可聚合回溯；评分标尺本身不进仓库，由部署方自接评分器 | #295 |
 | 2026-11-29 | `hub-backend/app/automation_models.py` 等 | 验收决策并发竞态加固（内部深扫）：`ApprovalDecision` 增加 `(request_id, user_id)` 唯一约束（迁移 0100），多 worker SQLite 部署下同需求同人并发验收由唯一索引兜底，冲突方 rollback 后返回 duplicate；自动验收全程持有任务写锁，prior 检查、报告上下文写入与决策落库串行化 | 内部深扫 |
 | 2026-11-29 | `hub-backend/app/api/plugin_publishers.py` 等 | 发布者密钥单包精准撤回（内部深扫）：新增 `GET /{row_id}/versions`（列出该密钥指纹签过的版本及信任状态）与 `POST /{row_id}/revoke-versions`（校验版本 provenance 指纹与组织范围，仅撤销 approved+enabled 版本，复用标准版本停用转换、逐版本审计并通知受影响账号）；密钥撤销与版本停用保持分离不变 | 内部深扫 |
+| 2026-11-29 | `hub-backend/app/services/release_control.py` 等 | 审批单跨进程竞态加固（纪律补齐一档）：`ensure_request` 入口持任务写锁（直连调用方——工作流节点、手工提交——原先不持锁，多 worker 下可对同一版本重复开活跃门）；`ApprovalRequest` 增加部分唯一索引（迁移 0101，仅约束 pending 状态，取消/撤销单留在索引外保证后续轮次可重开），迁移先保守清重（同键保留最新一张）；合并路径既有 resource_leases 租约、候选创建既有 lock_task，维持不变 | 纪律补齐 |
 
 新增文件（本仓库原创）：
 

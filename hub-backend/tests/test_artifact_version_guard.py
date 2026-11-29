@@ -7,6 +7,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import models, automation_models as am
@@ -221,6 +222,68 @@ class ArtifactVersionGuardTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([r.status for r in requests], ['pending', 'pending'])
             await cloud_deliveries.retry(session, owner, 'task')
             self.assertEqual([r.status for r in requests], ['cancelled', 'pending'])
+
+    async def test_direct_ensure_request_waits_for_commit_and_reuses_one_gate(self):
+        """Two workers calling ensure_request directly serialize on the task lock."""
+        async with self.sessions() as session:
+            artifact = am.ArtifactVersion(task_id='task', kind='files', checksum='gate-1', manifest={})
+            session.add(artifact)
+            await session.commit()
+            artifact_id = artifact.id
+        started = asyncio.Event()
+
+        async def other():
+            async with self.sessions() as session:
+                task = await session.get(models.Task, 'task')
+                artifact = await session.get(am.ArtifactVersion, artifact_id)
+                started.set()
+                row = await release_control.ensure_request(session, task, artifact, 'review')
+                await session.commit()
+                return row.id
+
+        async with self.sessions() as first:
+            task = await first.get(models.Task, 'task')
+            artifact = await first.get(am.ArtifactVersion, artifact_id)
+            row = await release_control.ensure_request(first, task, artifact, 'review')
+            pending = asyncio.create_task(other())
+            try:
+                await asyncio.wait_for(started.wait(), 3)
+                await asyncio.sleep(.15)
+                self.assertFalse(pending.done())
+                await first.commit()
+                self.assertEqual(await asyncio.wait_for(pending, 5), row.id)
+            finally:
+                if not pending.done():
+                    pending.cancel()
+                    await asyncio.gather(pending, return_exceptions=True)
+        async with self.sessions() as session:
+            self.assertEqual(len((await session.scalars(select(am.ApprovalRequest))).all()), 1)
+
+    async def test_duplicate_pending_gate_is_structurally_blocked(self):
+        async with self.sessions() as session:
+            artifact = am.ArtifactVersion(task_id='task', kind='files', checksum='gate-2', manifest={})
+            session.add(artifact)
+            await session.flush()
+            first = am.ApprovalRequest(task_id='task', artifact_version_id=artifact.id, action='review')
+            session.add(first)
+            await session.commit()
+            artifact_id, first_id = artifact.id, first.id
+        async with self.sessions() as session:
+            session.add(am.ApprovalRequest(task_id='task', artifact_version_id=artifact_id, action='review'))
+            with self.assertRaises(IntegrityError):
+                await session.flush()
+        # A cancelled gate sits outside the partial index: a later round can
+        # still open a fresh, independently auditable request.
+        async with self.sessions() as session:
+            old = await session.get(am.ApprovalRequest, first_id)
+            old.status = 'cancelled'
+            await session.commit()
+        async with self.sessions() as session:
+            session.add(am.ApprovalRequest(task_id='task', artifact_version_id=artifact_id, action='review'))
+            await session.commit()
+            rows = (await session.scalars(select(am.ApprovalRequest).where(
+                am.ApprovalRequest.artifact_version_id == artifact_id))).all()
+            self.assertEqual(len(rows), 2)
 
 
 if __name__ == '__main__':

@@ -469,6 +469,12 @@ async def ensure_request(session: AsyncSession, task: models.Task, artifact: am.
                          action: str, environment_id: str = "", context: dict | None = None,
                          *, submission_note: str = ""
                          ) -> am.ApprovalRequest:
+    # Serialize the check-then-insert across workers: direct callers (workflow
+    # nodes, manual submissions) do not hold the task lock, and two workers
+    # could otherwise open duplicate live gates for the same version. The
+    # partial unique index on pending requests is the structural backstop.
+    from . import artifact_version_guard
+    await artifact_version_guard.lock_task(session, task.id)
     existing = (await session.execute(select(am.ApprovalRequest).where(
         am.ApprovalRequest.artifact_version_id == artifact.id,
         am.ApprovalRequest.action == action,

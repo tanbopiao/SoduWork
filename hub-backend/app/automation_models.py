@@ -230,6 +230,17 @@ class ArtifactVersion(Base):
 class ApprovalRequest(Base):
     """A review or authorization request bound to an output version."""
     __tablename__ = "automation_approval_request"
+    __table_args__ = (
+        # One live gate per (version, action, environment). Cancelled and
+        # revoked requests stay out of the index so a later round can open a
+        # fresh, independently auditable request. Expired requests keep
+        # status="pending" and are returned by the ensure_* dedup, so they
+        # never need a second insert for the same key.
+        Index("uq_approval_request_active_gate", "artifact_version_id", "action",
+              "environment_id", unique=True,
+              sqlite_where=text("status = 'pending'"),
+              postgresql_where=text("status = 'pending'")),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     task_id: Mapped[str] = mapped_column(String(36), index=True)

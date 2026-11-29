@@ -106,8 +106,11 @@ class ReviewNudgeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_duplicate_requests_collapse_to_oldest(self):
         self._task()
+        # Same-version duplicate gates are structurally blocked since migration
+        # 0101; several live gates on one task (different versions or streams)
+        # still collapse to one notice, oldest first.
         self._request(id="old", created_at=_stale(seconds=3 * review_nudge.STALE_SECONDS))
-        self._request(id="new", created_at=_stale())
+        self._request(id="new", artifact_version_id="v2", created_at=_stale())
         await self.session.commit()
         pairs = await self._pairs()
         self.assertEqual(len(pairs), 1)
@@ -117,7 +120,7 @@ class ReviewNudgeTests(unittest.IsolatedAsyncioTestCase):
         self._task(id="t1", title="写作文")
         self._request(task_id="t1")
         self._task(id="t2", title="做网站")
-        self._request(id="r2", task_id="t2")
+        self._request(id="r2", task_id="t2", artifact_version_id="v2")
         await self.session.commit()
         with patch("app.services.notify.notify_task", return_value=1) as sender:
             counts = await review_nudge.nudge_once(now=NOW)
