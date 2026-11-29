@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -41,12 +42,7 @@ class PublisherScopeTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.engine = create_async_engine("sqlite+aiosqlite:///:memory:")
         async with self.engine.begin() as conn:
-            await conn.run_sync(lambda sync_conn: [table.create(sync_conn)
-                                                    for table in (
-                                                        am.PluginPublisherKey.__table__,
-                                                        am.Plugin.__table__,
-                                                        am.PluginVersion.__table__,
-                                                    )])
+            await conn.run_sync(am.Base.metadata.create_all)
         self.session = async_sessionmaker(self.engine, expire_on_commit=False)()
         self.private = Ed25519PrivateKey.generate()
         self.key = public_key(self.private)
@@ -63,8 +59,8 @@ class PublisherScopeTests(unittest.IsolatedAsyncioTestCase):
         await self.engine.dispose()
         self.temp.cleanup()
 
-    async def candidate(self, org_id):
-        draft = {"template": "method", "key": "business", "name": "Business",
+    async def candidate(self, org_id, plugin_key="business"):
+        draft = {"template": "method", "key": plugin_key, "name": "Business",
                  "version": "1.0.0", "description": "Verify business facts",
                  "instructions": "Read the supplied facts and summarize verified progress."}
         payload = plugin_signatures.prepare_payload(
@@ -75,9 +71,9 @@ class PublisherScopeTests(unittest.IsolatedAsyncioTestCase):
             plugin_signatures.canonical_bytes(payload))).decode()
         data = plugin_drafts.build(draft, signature)
         parsed = plugin_packages.parse(data)
-        path = Path(self.temp.name) / f"{org_id or 'platform'}.soduwork-plugin"
+        path = Path(self.temp.name) / f"{org_id or 'platform'}-{plugin_key}.soduwork-plugin"
         path.write_bytes(data)
-        plugin = am.Plugin(org_id=org_id, key="business", name="Business")
+        plugin = am.Plugin(org_id=org_id, key=plugin_key, name="Business")
         self.session.add(plugin)
         await self.session.flush()
         version = am.PluginVersion(
@@ -172,6 +168,67 @@ class PublisherScopeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "绑定另一把公钥"):
             await plugin_signatures.create_key(
                 self.session, other, self.user, "org-b")
+
+    async def _approved_with_signature(self, version, row):
+        version.trust_state = "approved"
+        version.enabled = True
+        provenance = dict(version.provenance)
+        provenance.pop("_publisherCandidate", None)
+        provenance["signatureFingerprint"] = row.fingerprint
+        version.provenance = provenance
+
+    async def test_versions_signed_by_matches_fingerprints_within_scope(self):
+        row = await plugin_signatures.create_key(self.session, self.body, self.user, "org-a")
+        _, org_version, _ = await self.candidate("org-a")
+        await self._approved_with_signature(org_version, row)
+        _, platform_version, _ = await self.candidate(None, plugin_key="platform-business")
+        _, foreign_version, _ = await self.candidate("org-a", plugin_key="foreign-business")
+        foreign_version.provenance = {"_publisherCandidate": dict(
+            foreign_version.provenance["_publisherCandidate"], fingerprint="0" * 64)}
+        await self.session.commit()
+
+        scoped = await plugin_signatures.versions_signed_by(self.session, row)
+        self.assertEqual({v.id for v in scoped}, {org_version.id})
+        platform_key = await plugin_signatures.create_key(
+            self.session, dict(self.body, keyId="platform-publisher"), self.user, None)
+        visible = await plugin_signatures.versions_signed_by(self.session, platform_key)
+        self.assertEqual({v.id for v in visible}, {org_version.id, platform_version.id})
+
+    async def test_publisher_version_endpoints_list_and_revoke_precisely(self):
+        from app.api import plugin_publishers
+        row = await plugin_signatures.create_key(self.session, self.body, self.user, "org-a")
+        plugin, version, _ = await self.candidate("org-a")
+        await self._approved_with_signature(version, row)
+        plugin.enabled = True
+        _, quarantined, _ = await self.candidate("org-a", plugin_key="other-business")
+        await self.session.commit()
+        admin = SimpleNamespace(id="admin", is_super=True, org_id=None,
+                                display_name="Admin", username="admin")
+
+        listed = await plugin_publishers.list_publisher_versions(row.id, admin, self.session)
+        self.assertEqual({item["versionId"] for item in listed["items"]},
+                         {version.id, quarantined.id})
+        self.assertEqual(next(item for item in listed["items"]
+                              if item["versionId"] == version.id)["trustState"], "approved")
+
+        with self.assertRaises(HTTPException) as caught:
+            await plugin_publishers.revoke_publisher_versions(
+                row.id, {"versionIds": ["missing"]}, admin, self.session)
+        self.assertEqual(caught.exception.status_code, 400)
+        with self.assertRaises(HTTPException) as caught:
+            await plugin_publishers.revoke_publisher_versions(row.id, {}, admin, self.session)
+        self.assertEqual(caught.exception.status_code, 422)
+
+        result = await plugin_publishers.revoke_publisher_versions(
+            row.id, {"versionIds": [version.id, quarantined.id], "note": "密钥泄露"},
+            admin, self.session)
+        self.assertEqual(result["revoked"], [version.id])
+        self.assertEqual(result["skipped"], [quarantined.id])
+        await self.session.refresh(version)
+        await self.session.refresh(plugin)
+        self.assertEqual(version.trust_state, "revoked")
+        self.assertFalse(version.enabled)
+        self.assertFalse(plugin.enabled)
 
 
 if __name__ == "__main__":

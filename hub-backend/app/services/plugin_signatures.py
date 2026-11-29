@@ -352,3 +352,35 @@ async def revoke_key(session: AsyncSession, row: am.PluginPublisherKey) -> None:
     row.status = "revoked"
     row.revoked_at = datetime.now(timezone.utc)
     await session.commit()
+
+
+def version_fingerprint(version: am.PluginVersion) -> str:
+    """Signature fingerprint recorded with a version, if any.
+
+    Quarantined submissions keep the proof-of-possession candidate; registered
+    and approved versions carry the inspected signature fingerprint.
+    """
+    provenance = dict(version.provenance or {})
+    candidate = dict(provenance.get("_publisherCandidate") or {})
+    return str(candidate.get("fingerprint")
+               or provenance.get("signatureFingerprint") or "").strip().lower()
+
+
+async def versions_signed_by(session: AsyncSession,
+                             row: am.PluginPublisherKey) -> list[am.PluginVersion]:
+    """Versions whose signature fingerprint matches this publisher key.
+
+    Provenance is a JSON blob, so the match runs in Python; the management
+    scope keeps that scan small. Org-scoped keys only see their own org's
+    plugins; platform keys also see org plugins, matching inspect().
+    """
+    from sqlalchemy import select
+    from .. import automation_models as am
+
+    query = select(am.PluginVersion).join(
+        am.Plugin, am.Plugin.id == am.PluginVersion.plugin_id).order_by(
+        am.PluginVersion.created_at.desc())
+    if row.org_id is not None:
+        query = query.where(am.Plugin.org_id == row.org_id)
+    return [version for version in (await session.scalars(query)).all()
+            if version_fingerprint(version) == row.fingerprint]
