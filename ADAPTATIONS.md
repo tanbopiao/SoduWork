@@ -19,6 +19,7 @@
 | 2026-11-29 | `hub-backend/app/services/gateway_compat.py` 等 | 讯飞兼容网关适配：纯文本数组内容折叠、max_tokens 上限收敛、流式补发终止标记 | #348 |
 | 2026-11-29 | `hub-backend/app/services/acceptance_evidence_refs.py` 等 | 验收报告证据引用对齐 #572 冻结格式：`checks[].evidenceRefs` 采用 `{kind, ref, fingerprint}`（可选 `note`）线格式，未知、跨任务或指纹变化的引用在写入决策前失败；上下文下发 `evidenceRefOptions`；直验重试中省略字段与空数组等价 | #572 |
 | 2026-11-29 | `hub-backend/app/services/run_quality.py` 等 | 运行级质量评分钩子（#295 增量 A）：冻结线格式 `soduwork.run-quality/1`，评分方提交逐项评分并对齐任务已冻结的验收标准，与人工评价并列持久化、可聚合回溯；评分标尺本身不进仓库，由部署方自接评分器 | #295 |
+| 2026-11-29 | `hub-backend/app/automation_models.py` 等 | 验收决策并发竞态加固（内部深扫）：`ApprovalDecision` 增加 `(request_id, user_id)` 唯一约束（迁移 0100），多 worker SQLite 部署下同需求同人并发验收由唯一索引兜底，冲突方 rollback 后返回 duplicate；自动验收全程持有任务写锁，prior 检查、报告上下文写入与决策落库串行化 | 内部深扫 |
 
 新增文件（本仓库原创）：
 
@@ -29,6 +30,7 @@
 - `hub-backend/app/services/run_quality.py`
 - `hub-backend/migrations/versions/0098_integration_ingest_token_hash.py`
 - `hub-backend/migrations/versions/0099_run_quality_report.py`
+- `hub-backend/migrations/versions/0100_approval_decision_actor_unique.py`
 - `hub-backend/test_ingest_token_hash.py`、`test_review_heterogeneity.py`、`test_review_nudge.py`、`test_gateway_compat.py`
 - `hub-backend/tests/test_acceptance_evidence_refs.py`、`hub-backend/tests/test_run_quality.py`
 

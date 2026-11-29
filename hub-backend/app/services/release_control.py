@@ -9,6 +9,7 @@ import json
 from datetime import datetime, timezone
 
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import automation_models as am
@@ -650,7 +651,17 @@ async def decide(session: AsyncSession, task: models.Task, actor, *, action: str
                             decision=decision, note=note[:1200],
                             gate_snapshot=resource_access.stabilize(gate))
     session.add(d)
-    await session.flush()
+    try:
+        await session.flush()
+    except IntegrityError:
+        # Cross-process backstop: SQLite deployments may run several workers
+        # where FOR UPDATE is a no-op, so two transactions can pass the prior
+        # check before either commits. The (request_id, user_id) unique
+        # constraint keeps one decision per actor; roll back the failed insert
+        # and report a duplicate. Every caller aborts on a non-ok result, so
+        # discarding this transaction is safe.
+        await session.rollback()
+        return {"ok": False, "reason": "duplicate"}
     if decision == "reject":
         req.status = "rejected"
         req.resolved_at = _now()

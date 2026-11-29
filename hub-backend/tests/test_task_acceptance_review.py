@@ -271,6 +271,37 @@ class AcceptanceReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(repeated["already"])
         self.assertEqual(len((await self.session.execute(select(am.ApprovalDecision))).scalars().all()), 1)
 
+    async def test_duplicate_decision_violates_unique_constraint(self):
+        # Multi-worker SQLite deployments run FOR UPDATE as a no-op, so two
+        # transactions can pass the prior-decision check before either commits.
+        # The (request_id, user_id) unique index is the structural backstop.
+        from sqlalchemy.exc import IntegrityError
+        self.session.add(am.ApprovalDecision(request_id=self.request.id, user_id=self.actor.id,
+                                             user_name="验收人", decision="approve", note="first"))
+        await self.session.commit()
+        self.session.add(am.ApprovalDecision(request_id=self.request.id, user_id=self.actor.id,
+                                             user_name="验收人", decision="reject", note="second"))
+        with self.assertRaises(IntegrityError):
+            await self.session.commit()
+        await self.session.rollback()
+        decisions = (await self.session.execute(select(am.ApprovalDecision))).scalars().all()
+        self.assertEqual([d.note for d in decisions], ["first"])
+
+    async def test_pending_request_reports_duplicate_decision_without_state_change(self):
+        from app.services import release_control
+        self.request.required_count = 2
+        first = await release_control.decide(self.session, self.task, self.actor, action="review",
+                                             decision="approve", note="first",
+                                             artifact_version_id=self.artifact.id)
+        self.assertTrue(first["ok"])
+        second = await release_control.decide(self.session, self.task, self.actor, action="review",
+                                              decision="approve", note="second",
+                                              artifact_version_id=self.artifact.id)
+        self.assertFalse(second["ok"])
+        self.assertEqual(second["reason"], "duplicate")
+        self.assertEqual(self.request.status, "pending")
+        self.assertEqual(len((await self.session.execute(select(am.ApprovalDecision))).scalars().all()), 1)
+
     async def test_report_requires_exact_criteria_and_evidence(self):
         for change in ("missing", "empty-evidence", "contradictory", "unknown", "duplicate"):
             with self.subTest(change=change):

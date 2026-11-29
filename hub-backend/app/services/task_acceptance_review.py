@@ -195,7 +195,9 @@ def _same_report(saved, incoming):
 
 async def apply(session, client, tid, body):
     # Serialize same-process decisions for SQLite, which lacks row-level locking.
-    # Production task and approval row locks also protect decisions across processes.
+    # _apply additionally takes the task writer lock, so multi-worker SQLite
+    # deployments also serialize; the (request_id, user_id) unique constraint on
+    # ApprovalDecision remains the cross-process backstop.
     lock = _locks.setdefault(tid, asyncio.Lock())
     async with lock:
         return await _apply(session, client, tid, body)
@@ -206,6 +208,11 @@ async def _apply(session, client, tid, body):
     if not isinstance(body.get("report"), dict):
         raise HTTPException(422, "自动验收需要 Agent 实际核验后的逐项报告，不能仅按附件存在批准")
     task, actor = await _identity(session, client, tid, lock=True)
+    from . import artifact_version_guard
+    # Hold the task writer lock from here through the decision so the prior-decision
+    # check, the report context write, and release_control.decide stay serialized
+    # across processes on SQLite (FOR UPDATE alone is a no-op there).
+    await artifact_version_guard.lock_task(session, task.id)
     artifact, request = await _subject(session, task)
     if not await _allowed(session, task, request, actor, artifact):
         raise HTTPException(403, "这项验收未分配给你")

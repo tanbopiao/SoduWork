@@ -266,6 +266,11 @@ class ApprovalAssignment(Base):
 class ApprovalDecision(Base):
     """An approver's decision; services enforce one effective decision per user and request."""
     __tablename__ = "automation_approval_decision"
+    __table_args__ = (
+        # Structural backstop for multi-worker SQLite deployments, where FOR UPDATE
+        # is a no-op: the same actor can never write two decisions on one request.
+        UniqueConstraint("request_id", "user_id", name="uq_approval_decision_actor"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     request_id: Mapped[str] = mapped_column(String(36), index=True)
