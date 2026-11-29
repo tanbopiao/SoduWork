@@ -25,6 +25,8 @@
 | 2026-11-29 | `hub-backend/app/services/release_control.py`、`workflow_control.py` | 撤回路径事务边界收拢（纪律补齐一档·事务边界试点）：`revoke_approval` 与 `_stop_executors` 沿用仓库既有 `commit: bool = True` 关键字模式；原先 `_stop_executors` 在撤回事务中途提交，会把已撤销的审批单、产物状态回退与事件先落库，若随后 `_begin_rework` 失败即留下「已撤销但未返工」的半程状态——现撤销、执行器停止记录与返工重排共享一个事务，组合调用方传 `commit=False` 自持提交权；取消流程 `cancel_run` 默认行为不变 | 纪律补齐 |
 | 2026-11-29 | `hub-backend/app/services/rbac.py` 等 | 租户判断收拢（纪律补齐二档）：组织范围断言收进 `rbac.assert_org_in_scope`（资源门：超管放行、无主资源视为全局放行、其余须在管辖子树内）与 `rbac.assert_user_in_scope`（用户门：无部门账号属公司级，部门管理员不可管理）两个统一入口，admin.py 私有助手改为薄委托；迁移六个语义完全匹配的散落判断（admin_projects 项目仓库列表、plugin_activity、identity 账号创建、reports 团队简报、work_catalog、quotas 成员额度）；查询过滤式用法与语义不同的点位（admin_schedules 无主即隐藏、mcp_management 仅全局可审）保留原样并已定性；新测试 4 例钉住两种政策 | 纪律补齐 |
 | 2026-11-29 | `hub-backend/app/services/loop_guard.py`（新增）、`app/main.py` | 后台循环装后守护（纪律补齐二档）：集群模式本有监督重启，单进程模式下后台循环异常退出只记日志、等人救火——新增 loop_guard 统一守护：循环异常退出按指数退避（30s 起、300s 封顶）自动重启，正常退出（功能关闭类）不重启；/healthz 新增 loops 字段逐循环上报状态（ok/degraded/restarting/stopped）与聚合分级（ok/degraded/failing），停摆即健康页可见；新测试 5 例覆盖重启自愈、正常退出不重启、三级分级 | 纪律补齐 |
+| 2026-11-29 | `hub-backend/app/services/workflow_delivery.py`、`workflow_states.py`、`workflow_schedule.py`、`workflow_executors.py`、`workflow_poll.py`（新增）、`workflow_engine.py` | 进化链路拆算子（纪律补齐三档）：2402 行的 workflow_engine.py 按五阶段纯移动拆分（每阶段独立提交、回归全绿再走下一步，只移动不改写）——阶段一解读层→workflow_delivery（097355d8）、阶段二常量状态集/调度锁/容量重试/版本节点读取→workflow_states（2b629272）、阶段三 DAG 调度核心与 outbox 认领→workflow_schedule（973eebff）、阶段四执行器族与返工→workflow_executors（660b9614）、阶段五节点执行与轮询→workflow_poll（43a33bac）；两个被外部引用的私有符号转正为公共 API（rework_evidence、merge_conflict_rework_feedback），门面保留旧名转发；workflow_engine.py 收为 294 行门面（≤450），12 个公共 API 与 8 个被外部引用私有符号全部保留可用，10 个调用方零改动；全量回归失败清单与拆分前基线（b3751e9e）逐条一致，组合回归 73 passed + 8 subtests 全绿 | 纪律补齐 |
+| 2026-11-29 | `hub-backend/app/services/workflow_engine.py` | 门面补遗（拆算子收尾）：阶段五门面精简时误删 `start_from_evidence` 转发导入，plugin_client_runs 经 `workflow_engine.start_from_evidence` 访问即 500；全量回归对照基线定位后补回，并断言 12 公共 + 8 私有符号在门面全部可用 | 纪律补齐 |
 
 新增文件（本仓库原创）：
 
@@ -38,6 +40,7 @@
 - `hub-backend/migrations/versions/0100_approval_decision_actor_unique.py`
 - `hub-backend/test_ingest_token_hash.py`、`test_review_heterogeneity.py`、`test_review_nudge.py`、`test_gateway_compat.py`
 - `hub-backend/tests/test_acceptance_evidence_refs.py`、`hub-backend/tests/test_run_quality.py`、`hub-backend/tests/test_revoke_commit_boundary.py`、`hub-backend/tests/test_org_scope_gate.py`、`hub-backend/tests/test_loop_guard.py`、`hub-backend/app/services/loop_guard.py`
+- `hub-backend/app/services/workflow_delivery.py`、`workflow_states.py`、`workflow_schedule.py`、`workflow_executors.py`、`workflow_poll.py`（进化链路拆算子，自 workflow_engine.py 纯移动拆出）
 
 修改过的上游文件以 git 历史为准（分支 `internal/evidence-hardening` 起点的差异即本仓库全部改动）。
 
