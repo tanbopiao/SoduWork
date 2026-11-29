@@ -692,6 +692,34 @@ class TaskEvaluation(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
+class RunQualityReport(Base):
+    """An automated run-level quality report against the frozen acceptance standard.
+
+    The wire schema is frozen (``soduwork.run-quality/1``); the scoring rubric itself stays
+    with the deployment's scorer, so this table persists auditable results without embedding
+    a rubric. One scorer owns one current projection; ``revision`` and TaskEvent retain the
+    audit trail, mirroring ``TaskEvaluation``.
+    """
+    __tablename__ = "automation_run_quality_report"
+    __table_args__ = (
+        UniqueConstraint("task_id", "scorer_id", name="uq_run_quality_scorer"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    task_id: Mapped[str] = mapped_column(String(36), index=True)
+    artifact_version_id: Mapped[str] = mapped_column(String(36), default="", index=True)
+    scorer_id: Mapped[str] = mapped_column(String(120), index=True)
+    scorer_name: Mapped[str] = mapped_column(String(120), default="")
+    schema_version: Mapped[str] = mapped_column(String(40), default="soduwork.run-quality/1")
+    criteria: Mapped[list] = mapped_column(JSON, default=list)
+    overall: Mapped[int] = mapped_column(Integer, default=0)
+    summary: Mapped[str] = mapped_column(Text, default="")
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
 class EvolutionProposal(Base):
     """A controlled improvement proposal derived from task evidence.
 

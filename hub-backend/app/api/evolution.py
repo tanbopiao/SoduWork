@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..db import get_session
 from ..deps import current_client, require_perm
 from ..models import Client, Task, User
-from ..services import audit, task_access, task_evolution
+from ..services import audit, task_access, task_evolution, run_quality
 from .scope import task_or_404
 
 router = APIRouter(prefix="/api/v1", tags=["task-evolution"])
@@ -76,6 +76,42 @@ async def save_admin_evaluation(tid: str, body: dict = Body(default_factory=dict
     await audit.log(session, user, "task.evaluate", "task", task.id, task.title,
                     {"outcome": body.get("outcome"), "score": body.get("score")})
     return result
+
+
+@router.put("/tasks/{tid}/quality")
+async def save_my_quality(tid: str, body: dict = Body(default_factory=dict),
+                          client: Client = Depends(current_client),
+                          session: AsyncSession = Depends(get_session)):
+    task = await _my_task(session, client, tid)
+    actor_id, actor_name = await _client_actor(session, client)
+    try:
+        return await run_quality.submit(session, task, body,
+                                        scorer_id=actor_id, scorer_name=actor_name)
+    except ValueError as error:
+        raise _bad(error) from error
+
+
+@admin_router.put("/tasks/{tid}/quality")
+async def save_admin_quality(tid: str, body: dict = Body(default_factory=dict),
+                             user: User = Depends(require_perm("task.view")),
+                             session: AsyncSession = Depends(get_session)):
+    task = await task_or_404(session, user, tid)
+    try:
+        result = await run_quality.submit(session, task, body,
+                                          scorer_id=user.id,
+                                          scorer_name=user.display_name or user.username)
+    except ValueError as error:
+        raise _bad(error) from error
+    await audit.log(session, user, "task.quality_scored", "task", task.id, task.title,
+                    {"overall": body.get("overall")})
+    return result
+
+
+@admin_router.get("/tasks/{tid}/quality")
+async def view_admin_quality(tid: str, user: User = Depends(require_perm("task.view")),
+                             session: AsyncSession = Depends(get_session)):
+    task = await task_or_404(session, user, tid)
+    return await run_quality.view(session, task)
 
 
 @admin_router.post("/tasks/{tid}/evolution/{proposal_id}/decision")
