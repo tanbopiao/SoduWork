@@ -82,6 +82,48 @@ class LoopGuardTests(unittest.IsolatedAsyncioTestCase):
         loop_guard._loops["steady"]["lastErrorAt"] = time.time() - 3600
         self.assertEqual(loop_guard.snapshot()["status"], "ok")
 
+    async def test_note_failure_degrades_after_threshold(self):
+        for i in range(loop_guard._TICK_FAILURE_THRESHOLD - 1):
+            loop_guard.note_failure("plugin_workflow", f"ValueError: {i}")
+        snap = loop_guard.snapshot()
+        self.assertEqual(snap["loops"]["plugin_workflow"]["state"], "ok")
+        self.assertEqual(snap["status"], "ok")
+        loop_guard.note_failure("plugin_workflow", "ValueError: final")
+        snap = loop_guard.snapshot()
+        self.assertEqual(snap["loops"]["plugin_workflow"]["state"], "degraded")
+        self.assertEqual(snap["status"], "degraded")
+        self.assertEqual(
+            snap["loops"]["plugin_workflow"]["consecutiveFailures"],
+            loop_guard._TICK_FAILURE_THRESHOLD)
+        self.assertIn("ValueError", snap["loops"]["plugin_workflow"]["lastTickError"])
+
+    async def test_note_success_resets_failures(self):
+        for i in range(loop_guard._TICK_FAILURE_THRESHOLD):
+            loop_guard.note_failure("plugin_workflow", f"ValueError: {i}")
+        self.assertEqual(loop_guard.snapshot()["status"], "degraded")
+        loop_guard.note_success("plugin_workflow")
+        snap = loop_guard.snapshot()
+        self.assertEqual(snap["status"], "ok")
+        self.assertEqual(snap["loops"]["plugin_workflow"]["consecutiveFailures"], 0)
+
+    async def test_note_failure_creates_entry_without_spawn(self):
+        # Cluster mode never spawns the guard, but reported failures must still be visible.
+        loop_guard.note_failure("solo_loop", "KeyError: x")
+        snap = loop_guard.snapshot()
+        self.assertIn("solo_loop", snap["loops"])
+        self.assertEqual(snap["loops"]["solo_loop"]["consecutiveFailures"], 1)
+
+    async def test_restart_escalation_alert_logged(self):
+        with mock.patch.object(loop_guard, "log") as guarded_log:
+            async def always_fails():
+                raise ValueError("down")
+
+            loop_guard.spawn(always_fails, "escalate")
+            await asyncio.sleep(0.4)
+            escalation = [call for call in guarded_log.error.call_args_list
+                          if "告警预算" in str(call.args)]
+            self.assertTrue(escalation, "expected an escalation alert at the restart budget")
+
 
 if __name__ == "__main__":
     unittest.main()

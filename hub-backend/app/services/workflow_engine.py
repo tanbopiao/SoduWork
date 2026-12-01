@@ -240,8 +240,14 @@ async def _watch_stalled(session: AsyncSession, run: am.WorkflowRun) -> int:
     return notified
 
 
+# Registered under this name in main.py; tick_loop reports each round to loop_guard so a
+# persistently failing engine shows up degraded on /healthz even though it never raises.
+LOOP_NAME = "plugin_workflow"
+
+
 async def tick_loop() -> None:
     from ..db import SessionLocal
+    from . import loop_guard
     # Startup recovery is expiry-based. Another live Hub may own a processing row,
     # so process startup is never authority to steal that lease.
     try:
@@ -257,6 +263,9 @@ async def tick_loop() -> None:
             raise
         except Exception as e:  # noqa: BLE001
             log.warning("插件运行引擎异常：%s", e)
+            loop_guard.note_failure(LOOP_NAME, f"{type(e).__name__}: {e}")
+        else:
+            loop_guard.note_success(LOOP_NAME)
         await asyncio.sleep(5)
 
 

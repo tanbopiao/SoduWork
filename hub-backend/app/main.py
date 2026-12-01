@@ -243,7 +243,7 @@ async def lifespan(app: FastAPI):
         ("delivery_sweep", code_delivery.sweep_loop),
         ("automation_scheduler", schedule_loop.tick_loop),
         ("deployment_sweep", deployments.sweep_loop),
-        ("plugin_workflow", workflow_engine.tick_loop),
+        (workflow_engine.LOOP_NAME, workflow_engine.tick_loop),
         ("plugin_evaluations", plugin_evaluations.tick_loop),
         ("ms_auto", ms_auto.tick_loop),
     ]
