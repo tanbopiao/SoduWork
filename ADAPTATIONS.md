@@ -45,6 +45,18 @@
 
 修改过的上游文件以 git 历史为准（分支 `internal/evidence-hardening` 起点的差异即本仓库全部改动）。
 
+## 2026-12-03 上游合并（3b7f7993 → a32a0b56）
+
+合并上游 main 107 个提交进 `internal/evidence-hardening`（合并提交 a32a0b56），只推自家 fork，对外零动作。追加记录如下（只增不覆盖）：
+
+- 冲突解决：`workflow_engine.py` 保留五模块拆分 + 门面；上游对引擎的实质改动（轮询公平性：`_poll_candidates` 候选选取、`last_polled_at` 乐观认领、commit 后 `populate_existing` 重读）移植进门面与 `workflow_states.py`。`_poll_candidates` 放门面而非 `workflow_poll`，因上游测试 `test_workflow_poll_fairness.py` 以 `patch.multiple(workflow, ...)` 打门面模块属性。
+- 迁移链合并：新增 `hub-backend/migrations/versions/0102_merge_upstream_main_20261202.py`（down_revision 元组 `("0101_approval_request_active_gate_unique", "0099_main_mcp_task_receipts")`，空 upgrade/downgrade），fork 链（0098_integration→0101）与上游链（0098_main→0099_main）自 0097 双头归一。
+- 门面补面：为使上游测试可打补丁，门面补导出 `ai_exec`、`deployments`、`release_control`、`_schedule_locked`、`_version`、`_execute_ai`、`_completion_decision`、`_node_timed_out`、`_forget_ai_unreachable`、`_forget_output_settle`、`_wait_for_output_settle`。
+- 上游测试适配（本仓库改动，非上游回改）：
+  - `test_integrated_migration_history.py`：`CURRENT_HEAD` 改为 `0102_merge_upstream_main_20261202`，期望父表补 fork 链 0098-0101；最小夹具补 `integration`、`automation_approval_decision`、`automation_approval_request` 三表（fork 迁移 0098-0101 会改这些表，完整基线在 0001/0002/0031 创建）。
+  - `test_im_primitives.py`：超 32 字符修订名白名单补 fork 链四个长名修订与 0102 合并点。
+- 回归口径：适配十件套 82 例全绿；失败子集对照（合并前 67f3a4b3 vs 合并后）9 例修复、0 新增；剩余 15 例两侧共有，为拆分补丁面遗留（测试打门面属性而拆分模块内部用自身引用，如 `_event`）与环境问题（redis 依赖 78 例 error、私有部署模板 `soduwork-bugfix-149.json` 等公开仓本就不存在），非本次合并引入。
+
 ## 约定
 
 - 本台账随每次适配持续更新；只增不覆盖。
