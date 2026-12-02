@@ -1,4 +1,5 @@
 """Small in-process regression fixtures for the desktop delivery form."""
+import asyncio
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -6,6 +7,7 @@ from unittest.mock import patch
 
 import httpx
 from fastapi import APIRouter, FastAPI, File, Form, UploadFile
+from starlette.requests import ClientDisconnect
 
 from app.api import conversation_upload as uploads
 
@@ -88,3 +90,75 @@ class ConversationUploadLimitsTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status_code, 413)
                 self.assertFalse(self.calls)
                 self.assertTrue(self.spools and all(file.closed for file in self.spools))
+
+    async def test_unfinished_multipart_never_binds_partial_delivery_or_leaves_open_files(self):
+        with patch.object(uploads, "MAX_BATCH_BYTES", 1024 * 1024), patch.object(
+                uploads, "get_settings", return_value=SimpleNamespace(attach_max_mb=1)):
+            request = self.client.build_request("POST", "/fixture", files=[
+                ("paths", (None, "report.txt")), ("files", ("report.txt", b"a" * 70000)),
+                ("outcome", (None, "incomplete"))])
+            body = await request.aread()
+            cuts = (body.index(b"aaaaa") + 69000, body.index(b"incomplete") + 3, len(body) - 4)
+            for cut in cuts:
+                for streamed in (False, True):
+                    with self.subTest(cut=cut, streamed=streamed):
+                        opened = len(self.spools)
+                        async def chunks():
+                            for start in range(0, cut, 4093):
+                                yield body[start:min(start + 4093, cut)]
+                        try:
+                            response = await self.client.post("/fixture", content=chunks() if streamed else body[:cut],
+                                headers={"content-type": request.headers["content-type"]})
+                            self.assertEqual(response.status_code, 400, response.text)
+                            self.assertFalse(self.calls, "unfinished delivery metadata must not reach the handler")
+                            partial = self.spools[opened:]
+                            self.assertTrue(partial and all(file.closed for file in partial))
+                            self.assertTrue(any(file._rolled for file in partial), "exercise disk-backed upload cleanup")
+                        finally:
+                            for file in self.spools[opened:]:
+                                file.close()
+                            self.calls.clear()
+
+            for complete in (body, body[:-2]):  # The closing marker does not require a trailing CRLF.
+                async def complete_chunks():
+                    for start in range(0, len(complete), 4093):
+                        yield complete[start:start + 4093]
+                response = await self.client.post("/fixture", content=complete_chunks(),
+                    headers={"content-type": request.headers["content-type"]})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json(), [70000])
+            self.assertEqual(self.calls, [["report.txt"], ["report.txt"]])
+            self.assertTrue(all(file.closed for file in self.spools))
+
+    async def test_task_delivery_rejects_unfinished_form_before_authentication_or_ingestion(self):
+        from app.api import tasks
+
+        app = FastAPI()
+        app.include_router(tasks.router)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://fixture") as client:
+            request = client.build_request("POST", "/api/v1/tasks/fixture/conversation-delivery",
+                files=[("paths", (None, "file.txt")), ("files", ("file.txt", b"a")),
+                       ("outcome", (None, "incomplete"))])
+            body = await request.aread()
+            response = await client.post(request.url, content=body[:body.index(b"incomplete") + 3],
+                headers={"content-type": request.headers["content-type"]})
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertTrue(self.spools and all(file.closed for file in self.spools))
+
+    async def test_interrupted_upload_preserves_failure_and_closes_rolled_files(self):
+        with patch.object(uploads, "MAX_BATCH_BYTES", 1024 * 1024), patch.object(
+                uploads, "get_settings", return_value=SimpleNamespace(attach_max_mb=1)):
+            request = self.client.build_request("POST", "/fixture", files=[
+                ("paths", (None, "report.txt")), ("files", ("report.txt", b"a" * 70000))])
+            body = await request.aread()
+            for failure in (ClientDisconnect, asyncio.CancelledError):
+                with self.subTest(failure=failure.__name__):
+                    opened = len(self.spools)
+                    async def interrupted():
+                        yield body[:body.index(b"aaaaa") + 69000]
+                        raise failure()
+                    with self.assertRaises(failure):
+                        await self.client.post("/fixture", content=interrupted(),
+                            headers={"content-type": request.headers["content-type"]})
+                    self.assertFalse(self.calls)
+                    self.assertTrue(self.spools[opened:] and all(file.closed for file in self.spools[opened:]))

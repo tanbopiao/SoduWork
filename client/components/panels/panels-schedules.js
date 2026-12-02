@@ -37,6 +37,7 @@ let _schRunRows = Object.create(null);
 let _schRunLoading = Object.create(null);
 let _schRunErrors = Object.create(null);
 let _schRunReturnFocus = null;
+let _schReviewedHistoryId = '';
 
 const _sp2 = (n) => String(n).padStart(2, '0');
 function _schBrowserTimeZone() {
@@ -273,10 +274,18 @@ function _schActionIcon(action) {
   return '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">' + paths[action] + '</svg>';
 }
 
-function _schActionButton(action, label) {
+function _schSubmission(sid) {
+  try { return window.SoduWorkAPI?.manualScheduleSubmission?.(sid); }
+  catch (_) { return null; } // The submit action reports storage failures before any network write.
+}
+
+function _schActionButton(action, label, sid) {
+  const pending = action === 'run' && sid && _schSubmission(sid);
+  if (pending) label = _schTx('恢复上次提交');
   return '<button type="button" class="sch-icon-action" data-act="' + action + '" title="' + esc(label) +
-    '" aria-label="' + esc(label) + '"' + (action === 'runs' || action === 'edit'
-      ? ' aria-haspopup="dialog" aria-expanded="false"' : '') + '>' + _schActionIcon(action) + '</button>';
+    '" aria-label="' + esc(label) + '"' + (pending ? ' data-submission-id="' + esc(pending.submissionId) + '"' : '') +
+    (action === 'runs' || action === 'edit' ? ' aria-haspopup="dialog" aria-expanded="false"' : '') +
+    '>' + _schActionIcon(pending ? 'runs' : action) + '</button>';
 }
 
 async function _schConfirmDisable(s) {
@@ -293,12 +302,15 @@ async function _schConfirmDisable(s) {
     '确定停用「' + title + '」吗？停用后不会再按计划自动执行。');
 }
 
-function _schSetRunBusy(button, busy) {
+function _schSetRunBusy(button, busy, sid) {
+  const pending = sid && _schSubmission(sid);
+  const label = pending ? '恢复上次提交' : '立刻跑一次';
   button.disabled = busy;
   button.setAttribute('aria-busy', String(busy));
-  button.setAttribute('aria-label', busy ? '正在提交执行' : '立刻跑一次');
-  button.title = busy ? '正在提交执行…' : '立刻跑一次';
-  button.innerHTML = _schActionIcon(busy ? 'busy' : 'run');
+  button.setAttribute('aria-label', _schTx(busy ? '正在提交执行' : label));
+  button.setAttribute('data-submission-id', pending?.submissionId || '');
+  button.title = _schTx(busy ? '正在提交执行…' : label);
+  button.innerHTML = _schActionIcon(busy ? 'busy' : pending ? 'runs' : 'run');
 }
 
 function _schRunButton(sid, fallback) {
@@ -399,14 +411,24 @@ async function _schAct(act, sid, btn) {
   }
   if (act === 'run') {
     if (btn.disabled) return;
-    _schSetRunBusy(btn, true);
+    const expectedId = btn.getAttribute?.('data-submission-id') || '';
+    _schSetRunBusy(btn, true, sid);
     let runButton = btn;
     try {
-      const instanceId = 'ui-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
-      const launched = await SoduWorkAPI.runSchedule(sid, { instanceId });
+      const launched = await SoduWorkAPI.submitManualSchedule(sid, expectedId);
       if (scope !== _schScope) return;
+      if (launched.legacyUnconfirmed || ['pending', 'failed'].includes(launched.submissionState)) {
+        _schSetRunBusy(btn, false, sid);
+        if (launched.legacyUnconfirmed) {
+          await _schToggleRuns(sid, true, btn);
+        } else if (typeof petSay === 'function') {
+          petSay(launched.submissionState === 'pending' ? _schTx('正在处理这次提交，请稍后查看。')
+            : _schTx('上次执行失败。') + (launched.error || ''));
+        }
+        return;
+      }
       const automationTitle = String(s.title || '未命名自动化').trim();
-      if (typeof petSay === 'function') petSay(launched.waitingForDevice
+      if (typeof petSay === 'function') petSay(launched.replayed ? _schTx('已找到上次提交的执行记录。') : launched.waitingForDevice
         ? '已开启自动化任务「' + automationTitle + '」，设备上线后将开始执行'
         : '已开启自动化任务「' + automationTitle + '」');
       runButton = _schRunButton(sid, btn);
@@ -417,20 +439,25 @@ async function _schAct(act, sid, btn) {
         Promise.resolve(_schLaunchRunConversation(sid, { ...launched, scheduleTitle: s.title }, scope))
           .then(opened => {
             if (scope !== _schScope) return;
-            _schSetRunBusy(runButton, false);
+            _schSetRunBusy(runButton, false, sid);
             if (!opened && typeof petSay === 'function') petSay('自动化任务已开启，会话正在准备中，请稍后在执行记录中打开');
           })
-          .catch(() => { if (scope === _schScope) _schSetRunBusy(runButton, false); });
+          .catch(() => { if (scope === _schScope) _schSetRunBusy(runButton, false, sid); });
       }
       // Refresh card state in the background without taking the user away from
       // the chat navigation path.
       void _loadSch();
     } catch (e) {
       if (scope !== _schScope) return;
-      _schSetRunBusy(runButton, false);
+      _schSetRunBusy(runButton, false, sid);
       if (typeof petSay === 'function') {
-        const detail = String(typeof _humanErr === 'function' ? _humanErr(e, '派活失败') : e.message || '派活失败');
-        petSay(detail.startsWith('没派出去：') ? detail : '没派出去：' + detail);
+        if (e?.manualOutcome === 'blocked' || e?.manualOutcome === 'rejected') {
+          const detail = _schTx(String(e.detail || e.message || '派活失败'));
+          petSay(e.manualOutcome === 'blocked' || detail.startsWith('没派出去：') ? detail : '没派出去：' + detail);
+        } else {
+          const detail = String(e?.detail || '').replace(/^没派出去：/, '');
+          petSay(_schTx('执行结果未确认，请先查看执行记录，避免重复执行。') + (detail ? ' ' + detail : ''));
+        }
       }
       return;
     }
@@ -980,3 +1007,9 @@ window.addEventListener('soduwork-work-task-change', () => {
 window.openSchedulePanel = openSchedulePanel;
 window.closeSchedulePanel = closeSchedulePanel;
 window.addEventListener('soduwork-data-scope-changed', () => _schResetScope());
+window.addEventListener('storage', event => {
+  if (!event.key?.startsWith('soduwork-manual-submission:')) return;
+  for (const button of document.querySelectorAll('.sch-item [data-act="run"]')) {
+    if (!button.disabled) _schSetRunBusy(button, false, button.closest('.sch-item').getAttribute('data-sid'));
+  }
+});

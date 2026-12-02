@@ -66,6 +66,74 @@ test('direct Pi completion captures immutable bytes before a queued turn overwri
   assert.equal(f.handle.inFlight(), false);
 });
 
+for (const manifestTime of ['current', 'previous', 'future']) {
+  test(`Pi classifies a verification-named image with a ${manifestTime} turn declaration`, { timeout: 20000 }, async t => {
+    const f = await fixture(t), image = 'verification-top.png';
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jxqkAAAAASUVORK5CYII=', 'base64');
+    const older = 'verification-desktop.png', evidence = 'verification-mobile.png', reserved = 'tests/verification-shot-2.png';
+    const processFile = 'verification-bottom.png', preview = 'verification-shot-4.png';
+    const alias = name => process.platform === 'win32' ? name.toUpperCase() : name;
+    const manifestPath = path.join(f.cwd, '.soduwork', 'delivery.json');
+    const write = (name, bytes) => {
+      const target = path.join(f.cwd, name);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, bytes);
+    };
+    write(older, png);
+    f.reply(() => {
+      for (const name of [image, evidence, reserved, processFile, preview]) write(name, png);
+      write('.soduwork/delivery.json', JSON.stringify({ schemaVersion: 1, deliverables: [
+        { path: image, title: 'Original' }, { path: older }, { path: evidence },
+        { path: alias(evidence), role: 'verification' }, { path: reserved }, { path: processFile }, { path: preview },
+      ], processFiles: [alias(processFile)] }));
+      const start = f.handle.outputSnapshot().turnSince;
+      if (manifestTime !== 'current') {
+        const modified = new Date(manifestTime === 'previous' ? start - 2000 : Date.now() + 2000);
+        fs.utimesSync(manifestPath, modified, modified);
+      }
+      return { text: `The illustration is ready. ![Page screenshot preview](${preview})` };
+    });
+    let snapshot, payload, captureError;
+    f.handle.captureDelivery = async () => {
+      try {
+        snapshot = await artifacts.snapshotAsync(f.handle);
+        payload = await require('../main/pi-session/task-delivery.cjs').capture(f.handle, 'completed');
+      } catch (error) { captureError = error; }
+    };
+    const result = await f.handle.send('Create an illustration and preview the page.', [], { internal: true });
+    assert.equal(result.ok, true);
+    assert.ifError(captureError);
+    const current = manifestTime === 'current';
+    assert.deepEqual(snapshot.delivery.items.map(file => file.relative), current ? [image] : []);
+    for (const name of [older, evidence, reserved, processFile, preview]) {
+      assert.equal(snapshot.items.find(file => file.relative === name)?.processEvidence, true, name);
+    }
+    assert.equal(Boolean(snapshot.items.find(file => file.relative === image)?.processEvidence), !current);
+    assert.deepEqual(payload?.files.map(file => [file.name, file.category]), current ? [[image, 'primary']] : undefined);
+    if (current) {
+      assert.deepEqual(Buffer.from(payload.files[0].data, 'base64'), png);
+      const ids = [snapshot.delivery.items[0].artifactId];
+      const packaged = await require('../main/conversation/delivery-package-worker').prepare(f.handle, ids);
+      assert.deepEqual(packaged.bytes, png);
+
+      const file = path.join(f.cwd, image), imageStamp = fs.statSync(file), changed = Buffer.from(png);
+      changed[changed.length - 1] ^= 1;
+      fs.writeFileSync(file, changed);
+      fs.utimesSync(file, imageStamp.atime, imageStamp.mtime);
+      await assert.rejects(packages.prepare(f.handle, ids, { snapshot }), /成果内容已经变化/);
+      fs.writeFileSync(file, png);
+      fs.utimesSync(file, imageStamp.atime, imageStamp.mtime);
+
+      const stamp = fs.statSync(manifestPath);
+      const bytes = fs.readFileSync(manifestPath, 'utf8');
+      fs.writeFileSync(manifestPath, bytes.replace('Original', 'Replaced'));
+      fs.utimesSync(manifestPath, stamp.atime, stamp.mtime);
+      assert.deepEqual((await artifacts.snapshotAsync(f.handle)).delivery.items, []);
+      await assert.rejects(packages.prepare(f.handle, ids, { snapshot, completedTurn: true }), /交付清单已经变化/);
+    }
+  });
+}
+
 test('explicit continueGoal captures only the accepted final answer after a blocked quality result', { timeout: 20000 }, async t => {
   const f = await fixture(t, { resumePath: '', intent: 'goal', goal: '用一句话回答用户', acceptance: '输出“你好。”' });
   const captured = [];

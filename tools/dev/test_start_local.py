@@ -7,7 +7,7 @@ import ast
 import errno
 import io
 import json
-from contextlib import closing, nullcontext, redirect_stderr, redirect_stdout
+from contextlib import closing, contextmanager, nullcontext, redirect_stderr, redirect_stdout
 import os
 from pathlib import Path
 import secrets
@@ -16,6 +16,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from threading import Event, Thread
 import time
 import unittest
 from unittest.mock import MagicMock, patch
@@ -1161,23 +1162,36 @@ class LocalStartupTests(unittest.TestCase):
     def test_serve_uses_ipv6_url_for_readiness_and_browser(self):
         config = {"adminUser": "admin", "authSecret": "x" * 48}
         args = Namespace(host="::1", port=18991, desktop=False, no_browser=False, password_stdin=True)
-        with patch.object(start, "assert_available"), \
-                patch.object(start, "initialized", return_value=True), \
-                patch.object(start, "password_for_start", return_value="fixture-only-password"), \
-                patch.object(start, "prepare", return_value=(Path(sys.executable), self.state / "backend")), \
-                patch.object(start.subprocess, "Popen") as popen, \
-                patch.object(start, "wait_ready") as ready, \
-                patch.object(start, "open_management_page") as browser, \
-                patch.object(start, "wait_child"), patch.object(start, "stop_child"), \
-                redirect_stdout(io.StringIO()):
-            child = popen.return_value
-            child.returncode = 0
-            start.serve(self.state, config, args)
-        expected = "http://[::1]:18991"
-        ready.assert_called_once_with(child, expected, self.state / "startup.log", timeout=90)
-        browser.assert_called_once_with(expected)
-        self.assertEqual(popen.call_args.args[0][-2:], ["--host", "::1"])
-        self.assertEqual(popen.call_args.kwargs["env"]["HUB_PUBLIC_URL"], expected)
+        for unavailable in (False, True):
+            with self.subTest(attach_unavailable=unavailable):
+                with patch.object(start, "assert_available"), \
+                        patch.object(start, "initialized", return_value=True), \
+                        patch.object(start, "password_for_start", return_value="fixture-only-password"), \
+                        patch.object(start, "prepare", return_value=(Path(sys.executable), self.state / "backend")), \
+                        patch.object(start.subprocess, "Popen") as popen, \
+                        patch.object(start, "wait_ready") as ready, \
+                        patch.object(start, "open_management_page") as browser, \
+                        patch.object(start, "wait_browser_session") as wait_desktop, \
+                        patch.object(start, "wait_child") as wait_hub, \
+                        patch.object(start, "browser_desktop_requests", wraps=start.browser_desktop_requests) as channel, \
+                        patch.object(start, "stop_child"), \
+                        redirect_stdout(io.StringIO()):
+                    child = popen.return_value
+                    child.returncode = 0
+                    if unavailable:
+                        channel.side_effect = PermissionError("fixture cannot publish desktop requests")
+                    start.serve(self.state, config, args)
+                expected = "http://[::1]:18991"
+                ready.assert_called_once_with(child, expected, self.state / "startup.log", timeout=90)
+                browser.assert_called_once_with(expected)
+                self.assertEqual(popen.call_args.args[0][-2:], ["--host", "::1"])
+                self.assertEqual(popen.call_args.kwargs["env"]["HUB_PUBLIC_URL"], expected)
+                if unavailable:
+                    wait_hub.assert_called_once_with(child)
+                    wait_desktop.assert_not_called()
+                else:
+                    wait_desktop.assert_called_once()
+                    wait_hub.assert_not_called()
 
     @unittest.skipIf(os.name == "nt", "POSIX listener reuse; Windows uses exclusive bind")
     def test_closed_http_connection_allows_restart_but_live_reusable_listener_does_not(self):
@@ -1197,10 +1211,12 @@ class LocalStartupTests(unittest.TestCase):
     def test_check_is_read_only_even_for_a_new_data_directory(self):
         with patch.dict(os.environ, {'DISPLAY': ':fixture'}), \
                 patch.object(start, 'assert_available') as probe, \
-                patch.object(start, 'dependency_report') as report, patch.object(start, 'initialize') as initialize:
+                patch.object(start, 'dependency_report') as report, patch.object(start, 'initialize') as initialize, \
+                patch.object(start, 'attach_to_browser_session') as attach:
             self.assertEqual(start.main(['--check', '--desktop', '--data-dir', str(self.state)]), 0)
         probe.assert_called_once_with('127.0.0.1', start.DEFAULT_PORT)
         report.assert_called_once_with(desktop=True)
+        attach.assert_not_called()
         initialize.assert_not_called()
         self.assertFalse(self.state.exists())
 
@@ -1717,8 +1733,10 @@ class LocalStartupTests(unittest.TestCase):
                     'DISPLAY': ':fixture', 'ELECTRON_MIRROR': 'https://mirror.example/electron/',
                     'HTTPS_PROXY': 'http://proxy.example:8080',
                 }):
-            with self.assertRaisesRegex(build.StartupError, 'ELECTRON_MIRROR'):
+            with self.assertRaisesRegex(build.StartupError, 'ELECTRON_MIRROR') as failure:
                 build.prepare_desktop(self.state, self.state / 'startup.log')
+        self.assertIn('electron_config_cache', str(failure.exception))
+        self.assertIn('download source', str(failure.exception))
         self.assertEqual(calls[-1][1]['timeout'], build.ELECTRON_DOWNLOAD_TIMEOUT)
         self.assertEqual(calls[-1][0], ['node', str(client / 'scripts/install-electron.cjs')])
         self.assertFalse((self.state / 'desktop-dependencies.sha256').exists())
@@ -1795,6 +1813,194 @@ class LocalStartupTests(unittest.TestCase):
         launch.assert_not_called()
         return code
 
+    def start_fixture_process(self, code, *args):
+        child = subprocess.Popen([sys.executable, '-c', code, *args], cwd=build.ROOT,
+                                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, **build.spawn_options())
+
+        def reap():
+            child.stdin.close()
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=5)
+
+        self.addCleanup(reap)
+        return child
+
+    def request_browser_desktop(self):
+        return self.start_fixture_process(
+            'import sys; from pathlib import Path; from tools.dev import start_local as start; '
+            'result = start.attach_to_browser_session(Path(sys.argv[1])); '
+            'sys.exit(0 if result is True else 1 if result is False else 2)', str(self.state))
+
+    @contextmanager
+    def running_browser_owner(self):
+        config = start.initialize(self.state, 'fixture')
+        env = start.runtime_environment(self.state, config, 'fixture-only-password', '::1', 23456)
+        base = 'http://[::1]:23456'
+        idle = 'import sys; sys.stdin.buffer.read(1)'
+        server = self.start_fixture_process(idle)
+        desktops = []
+        launched = Event()
+        allow_ack = Event()
+        profile = start.desktop_profile(self.state)
+        profile.mkdir()
+        record = profile / 'source-workspace-activation.json'
+        record.write_bytes(b'previous-desktop')
+        client = self.state / 'application/client'
+
+        def launch(state, prepared, environment, address, output):
+            self.assertEqual((state, prepared, address), (self.state, client, base))
+            self.assertEqual(environment['HUB_PUBLIC_URL'], base)
+            desktops.append(self.start_fixture_process(idle))
+            record.write_text(secrets.token_hex(32), encoding='ascii')
+            launched.set()
+            return desktops[-1]
+
+        with start.exclusive(self.state), start.browser_desktop_requests(self.state) as requests, \
+                patch.object(start, 'check_desktop_session'), \
+                patch.object(start, 'prepare_desktop', return_value=client) as prepare, \
+                patch.object(start, 'launch_desktop', side_effect=launch), \
+                patch.object(start, 'request_workspace_activation', side_effect=lambda state: allow_ack.is_set()):
+            errors = []
+
+            def run_owner():
+                try:
+                    start.wait_browser_session(server, self.state, env, base, requests)
+                except BaseException as exc:
+                    errors.append(exc)
+
+            owner = Thread(target=run_owner, daemon=True)
+            owner.start()
+            try:
+                yield server, desktops, prepare, launched, allow_ack
+            finally:
+                allow_ack.set()
+                server.stdin.close()
+                server.wait(timeout=5)
+                owner.join(timeout=10)
+                self.assertFalse(owner.is_alive(), 'browser owner did not stop when the Hub exited')
+                if errors:
+                    raise errors[0]
+
+    def test_concurrent_browser_requests_wait_for_one_desktop_and_can_reattach_after_quit(self):
+        with self.running_browser_owner() as (server, desktops, prepare, launched, allow_ack):
+            first = self.request_browser_desktop()
+            second = self.request_browser_desktop()
+            self.assertTrue(launched.wait(timeout=10))
+            with self.assertRaises(subprocess.TimeoutExpired):
+                first.wait(timeout=.4)
+            self.assertIsNone(second.poll())
+            other = Path(self.temp.name) / 'other-session'
+            self.assertIsNone(start.attach_to_browser_session(other))
+            self.assertFalse(other.exists())
+            allow_ack.set()
+            self.assertEqual(first.wait(timeout=10), 0)
+            self.assertEqual(second.wait(timeout=10), 0)
+            self.assertEqual(len(desktops), 1)
+            self.assertEqual(prepare.call_count, 1)
+
+            desktops[0].stdin.close()
+            desktops[0].wait(timeout=5)
+            self.assertIsNone(server.poll())
+            self.assertEqual(self.request_browser_desktop().wait(timeout=10), 0)
+            self.assertEqual(len(desktops), 2)
+            self.assertIsNone(server.poll())
+        self.assertIsNotNone(desktops[-1].poll())
+
+    def test_failed_browser_desktop_prepare_preserves_hub_and_can_retry(self):
+        with self.running_browser_owner() as (server, desktops, prepare, launched, allow_ack):
+            prepare.side_effect = start.StartupError('fixture installation failed')
+            self.assertEqual(self.request_browser_desktop().wait(timeout=10), 1)
+            self.assertIsNone(server.poll())
+            self.assertFalse(desktops)
+            prepare.side_effect = None
+            allow_ack.set()
+            self.assertEqual(self.request_browser_desktop().wait(timeout=10), 0)
+            self.assertEqual(len(desktops), 1)
+            self.assertIsNone(server.poll())
+
+    def test_cancelled_request_during_preparation_does_not_launch_desktop(self):
+        with self.running_browser_owner() as (server, desktops, prepare, launched, allow_ack):
+            preparing, resume = Event(), Event()
+
+            def slow_prepare(*args):
+                preparing.set()
+                if not resume.wait(timeout=10):
+                    raise AssertionError('test never released desktop preparation')
+                return prepare.return_value
+
+            prepare.side_effect = slow_prepare
+            client = self.start_fixture_process(
+                'import _thread, sys, threading; from pathlib import Path; '
+                'from tools.dev import start_local as start; '
+                'threading.Thread(target=lambda: (sys.stdin.buffer.read(1), _thread.interrupt_main()), '
+                'daemon=True).start()\n'
+                'try: start.attach_to_browser_session(Path(sys.argv[1]))\n'
+                'except KeyboardInterrupt: sys.exit(7)', str(self.state))
+            try:
+                self.assertTrue(preparing.wait(timeout=10))
+                client.stdin.write(b'!')
+                client.stdin.flush()
+                self.assertEqual(client.wait(timeout=5), 7)
+            finally:
+                resume.set()
+            self.assertFalse(launched.wait(timeout=1))
+            self.assertIsNone(server.poll())
+            allow_ack.set()
+            self.assertEqual(self.request_browser_desktop().wait(timeout=10), 0)
+            self.assertEqual(prepare.call_count, 2)
+            self.assertEqual(len(desktops), 1)
+
+    def test_reply_write_error_keeps_owner_available_for_further_requests(self):
+        with self.running_browser_owner() as (server, desktops, prepare, launched, allow_ack):
+            failed_write = Event()
+            touch = Path.touch
+
+            def fail_first_reply(path, *args, **kwargs):
+                if path.suffix == '.opened' and not failed_write.is_set():
+                    failed_write.set()
+                    raise PermissionError('fixture cannot write this receipt')
+                return touch(path, *args, **kwargs)
+
+            with patch.object(Path, 'touch', fail_first_reply):
+                first = self.request_browser_desktop()
+                self.assertTrue(launched.wait(timeout=10))
+                allow_ack.set()
+                self.assertTrue(failed_write.wait(timeout=10))
+            self.assertEqual(first.wait(timeout=10), 1)
+            self.assertEqual(self.request_browser_desktop().wait(timeout=10), 0)
+            self.assertEqual(len(desktops), 1)
+            self.assertIsNone(server.poll())
+
+    def test_unowned_copies_and_stale_receipts_do_not_select_a_browser_session(self):
+        start.initialize(self.state, 'fixture')
+        other = Path(self.temp.name) / 'other-instance'
+        start.initialize(other, 'fixture')
+        with start.exclusive(other), start.browser_desktop_requests(other) as live:
+            stale = self.state / live.name
+            stale.mkdir()
+            (stale / 'service.lock').write_bytes(b'0')
+            (stale / ('1' * 32 + '.opened')).touch()
+            self.assertEqual(self.request_browser_desktop().wait(timeout=10), 2)
+            self.assertFalse(list(stale.glob('*.request')))
+            self.assertFalse(list(live.glob('*.request')))
+
+    def test_locked_browser_request_only_falls_back_for_sessions_without_attach_support(self):
+        start.initialize(self.state, 'fixture')
+        for result, exit_code in ((True, 0), (False, 1), (None, 0)):
+            with self.subTest(result=result), patch.object(start, 'attach_to_browser_session', return_value=result), \
+                    patch.object(start, 'request_workspace_activation', return_value=True) as activate:
+                self.assertEqual(self.run_locked_launcher('--desktop'), exit_code)
+                if result is None:
+                    activate.assert_called_once_with(self.state.resolve())
+                else:
+                    activate.assert_not_called()
+
+        with patch.object(start, 'attach_to_browser_session', side_effect=KeyboardInterrupt), \
+                patch.object(start, 'request_workspace_activation') as activate:
+            self.assertEqual(self.run_locked_launcher('--desktop'), 130)
+            activate.assert_not_called()
+
     def test_repeat_desktop_reopens_the_current_workspace_under_the_existing_lock(self):
         start.initialize(self.state, 'fixture')
         profile = start.desktop_profile(self.state)
@@ -1824,8 +2030,10 @@ class LocalStartupTests(unittest.TestCase):
     def test_locked_prepare_and_web_only_requests_do_not_activate_the_desktop(self):
         start.initialize(self.state, 'fixture')
         for options in ((), ('--prepare-only',), ('--prepare-only', '--desktop')):
-            with self.subTest(options=options), patch.object(start, 'request_workspace_activation') as request:
+            with self.subTest(options=options), patch.object(start, 'request_workspace_activation') as request, \
+                    patch.object(start, 'attach_to_browser_session') as attach:
                 self.assertEqual(self.run_locked_launcher(*options), 1)
+                attach.assert_not_called()
                 request.assert_not_called()
 
     def test_locked_session_without_a_desktop_reports_failure(self):

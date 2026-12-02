@@ -162,6 +162,29 @@ class LibraryIntegrityTests(LibraryHttpTestCase):
             downloaded = await self.request("GET", f"/items/{item['id']}/download")
             self.assertEqual(downloaded.content, b"original bytes")
 
+    async def test_spreadsheet_creation_rejects_cells_that_would_be_truncated(self):
+        from openpyxl import load_workbook
+
+        limit = 32767
+        cell = "文" * (limit - 1) + "!"
+        item = {"kind": "spreadsheet", "title": "Cell limit"}
+        prefix = "heading\tvalue\nrecord\t"
+        rejected = await self.request("POST", "/items", json={**item, "content": prefix + cell + "x"})
+        self.assertEqual(rejected.status_code, 400)
+        self.assertIn("B2", rejected.json()["detail"])
+        self.assertEqual(self.store.objects, {})
+        self.assertEqual((await self.list_items())["items"], [])
+
+        accepted = await self.request("POST", "/items", json={**item, "content": prefix + cell})
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        download = await self.request("GET", f"/items/{accepted.json()['item']['id']}/download")
+        self.assertEqual(download.status_code, 200)
+        workbook = load_workbook(BytesIO(download.content), read_only=True)
+        try:
+            self.assertEqual(workbook.active["B2"].value, cell)
+        finally:
+            workbook.close()
+
     async def test_xlsx_content_updates_preserve_the_original_workbook(self):
         from openpyxl import Workbook
 

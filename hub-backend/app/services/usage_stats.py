@@ -9,28 +9,36 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import automation_models as am, models
+from .. import automation_models as am
+from .. import models
 from ..timestamps import iso_utc
+from .usage_values import normalize_usage
 
-_NUM_KEYS = ("input", "output", "total", "turns", "steps")
+_NUM_KEYS = {"input": "input_tokens", "output": "output_tokens",
+             "total": "total_tokens", "turns": "turns", "steps": "steps"}
 
 
 def merge_usage(acc: dict, usage: dict | None) -> dict:
     """Accumulate one session's usage into totals, handling cost separately from integer counters.
 
     """
-    u = dict(usage or {})
+    snapshot = dict(usage or {})
+    # Older snapshots can store the legacy counters as decimal strings.
+    # Preserve their previous read behavior without changing the stored receipt.
     for key in _NUM_KEYS:
-        try:
-            v = int(u.get(key) or 0)
-        except (TypeError, ValueError):
-            v = 0
+        if isinstance(snapshot.get(key), str):
+            try:
+                snapshot[key] = int(snapshot[key])
+            except ValueError:
+                pass
+    u = normalize_usage(snapshot)
+    if not u["input_includes_cache"]:
+        u["input_tokens"] += u["cache_read_tokens"] + u["cache_write_tokens"]
+    for key, source in _NUM_KEYS.items():
+        v = u[source]
         if v:
             acc[key] = int(acc.get(key) or 0) + v
-    try:
-        cost = float(u.get("cost") or 0)
-    except (TypeError, ValueError):
-        cost = 0.0
+    cost = u["cost_microusd"] / 1_000_000
     if cost:
         acc["cost"] = round(float(acc.get("cost") or 0.0) + cost, 6)
     return acc

@@ -53,6 +53,15 @@
     const raw = String(value || '').trim();
     if (!raw || raw[0] === '#' || explicitWeb(raw) ||
         (/^[a-z][\w+.-]*:/i.test(raw) && !/^(?:file:|sandbox:|[a-z]:[\\/])/i.test(raw))) return null;
+    if (/^sandbox:\/mnt\/data\//i.test(raw) && raw.includes('%')) {
+      // The legacy sandbox alias may name only a unique indexed file.
+      let name;
+      try { name = decodeURIComponent(raw.replace(/^sandbox:\/mnt\/data\//i, '')); }
+      catch (_) { return null; }
+      if (!name || name === '.' || name === '..' || /[/\\:\u0000-\u001f]/.test(name)) return null;
+      const matches = files.filter(file => (file.name || String(file.relative || file.path || '').split(/[\\/]/).pop()) === name);
+      return matches.length === 1 ? matches[0] : null;
+    }
     const target = normalize(raw);
     const exact = (files || []).filter(file => [file.relative, file.name, file.path]
       .filter(Boolean).some(label => normalize(label) === target));

@@ -303,6 +303,7 @@ async def _serve_terminal(websocket: WebSocket, task: str, cols: int, rows: int,
     sid, cli = await _cli_sid_of(task)
     if mode != "session":
         sid = ""
+    term: _RemoteTerm | pty_term.Term
     if rn is not None:
         term = _RemoteTerm(rn, task)
         try:
@@ -358,19 +359,19 @@ async def _serve_terminal(websocket: WebSocket, task: str, cols: int, rows: int,
                 continue
             kind = message.get("t")
             if kind == "i":
-                if rn is not None:
+                if isinstance(term, _RemoteTerm):
                     await term.write(str(message.get("d") or ""))
                 else:
                     term.write(str(message.get("d") or ""))
             elif kind == "size":
                 cols, rows = int(message.get("cols") or 100), int(message.get("rows") or 30)
-                if rn is not None:
+                if isinstance(term, _RemoteTerm):
                     await term.resize(cols, rows)
                 else:
                     term.resize(cols, rows)
             elif kind == "kill":
-                if rn is not None:
-                    await runner_hub.term_close(rn, task)
+                if isinstance(term, _RemoteTerm):
+                    await term.close()
                 else:
                     await asyncio.to_thread(term.close)
     except WebSocketDisconnect:
@@ -380,7 +381,7 @@ async def _serve_terminal(websocket: WebSocket, task: str, cols: int, rows: int,
     finally:
         pump_task.cancel()
         await asyncio.gather(pump_task, return_exceptions=True)
-        if rn is not None:
+        if isinstance(term, _RemoteTerm):
             await term.unsubscribe(on_data)
         else:
             term.unsubscribe(on_data)

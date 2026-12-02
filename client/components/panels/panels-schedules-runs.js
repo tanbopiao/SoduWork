@@ -84,6 +84,8 @@ async function _schLaunchDirectConversation(launched, scope) {
       !String(input.text || '').trim()) return false;
   const runId = String(launched && launched.scheduleRunId || '');
   const instanceId = String(launched && launched.instanceId || '');
+  const keyed = Boolean(launched.submissionId);
+  if (keyed && (launched.replayed || !runId || !instanceId || input.runId !== runId)) return false;
   const conversationTitle = String(input.conversationTitle || launched.conversationTitle || '自动化执行');
   let pluginLock;
   try { pluginLock = await _schResolvePersonalPlugin(input); }
@@ -116,6 +118,7 @@ async function _schLaunchDirectConversation(launched, scope) {
   catch (_) { return false; }
   if (scope !== _schScope || !opened || opened.ok === false || !opened.ref) return false;
   const chatId = String(opened.sessionId || opened.conversationId || '');
+  if (keyed && !chatId.trim()) return false;
   let settled = false;
   let off = null;
   let renewTimer = null;
@@ -130,14 +133,15 @@ async function _schLaunchDirectConversation(launched, scope) {
     }
     onScopeChange = null;
   };
-  const acknowledge = (state, error = '') => {
+  const sendReceipt = (state, error = '') => {
     if (scope !== _schScope || !runId || !instanceId ||
         typeof SoduWorkAPI.acknowledgeScheduleRun !== 'function' ||
         (settled && ['starting', 'running'].includes(state))) return Promise.resolve();
     return SoduWorkAPI.acknowledgeScheduleRun(runId, {
       instanceId, conversationId: chatId, state, error,
-    }).catch(() => {});
+    }, keyed && state === 'starting');
   };
+  const acknowledge = (state, error) => sendReceipt(state, error).catch(() => {});
   const acceptReceipt = receipt => {
     if (receipt && ['succeeded', 'failed', 'cancelled'].includes(receipt.state)) {
       settled = true; stopRenewal();
@@ -160,7 +164,12 @@ async function _schLaunchDirectConversation(launched, scope) {
     onScopeChange = () => { settled = true; stopRenewal(); };
     globalThis.addEventListener('soduwork-data-scope-changed', onScopeChange);
   }
-  acceptReceipt(await acknowledge('starting'));
+  // Only the Hub can fence the inbox worker against opening another chat for this run.
+  if (keyed) {
+    if (!await globalThis.SoduWorkManualSubmissions.confirmStarting(() => sendReceipt('starting'), runId, instanceId, chatId)) {
+      stopRenewal(); return false;
+    }
+  } else acceptReceipt(await acknowledge('starting'));
   if (settled || scope !== _schScope) { settled = true; stopRenewal(); return false; }
   // Navigate as soon as the ordinary chat exists. Sending the first prompt
   // continues through the same native bridge after the user sees the chat.
@@ -265,6 +274,10 @@ function _schRunDrawerHtml(sid) {
   const latestState = rows.length ? _schConversationRunState(latest) : ['待执行', 'starting'];
   const succeeded = rows.filter(run => run.state === 'succeeded').length;
   const attention = rows.filter(run => run.state === 'failed' || run.state === 'cancelled').length;
+  const submission = _schSubmission(sid);
+  const reviewed = (submission?.legacy || submission?.runId) && submission.submissionId === _schReviewedHistoryId;
+  let previous = [];
+  try { previous = window.SoduWorkAPI?.reviewedManualScheduleSubmissions?.(sid) || []; } catch (_) {}
   return '<div class="sch-run-drawer-head"><div class="sch-run-drawer-title">' +
     "<span>执行记录</span><h2 id=\"schRunTitle\"" + (schedule.title ? ' data-user-content' : '') + '>' + esc(schedule.title || '自动化会话') + '</h2>' +
     '<p>' + esc(schedule.id ? _schRhythm(schedule) : '自动化会话') + ' · 展示最近 20 次触发与执行记录</p></div>' +
@@ -277,6 +290,12 @@ function _schRunDrawerHtml(sid) {
     '<span><small>已完成</small><b>' + succeeded + '</b></span><span><small>需关注</small><b>' + attention + '</b></span></div>' +
     '<div class="sch-run-drawer-note"><i></i><span><b>触发不代表已开始执行</b>' +
     '<small>客户端接收任务后才会创建会话；失败或取消的记录请查看原因。</small></span></div>' +
+    (reviewed && !_schRunLoading[sid] && !_schRunErrors[sid] ? '<div class="sch-run-drawer-note"><span>' +
+      (submission.runId ? '<b>' + esc(_schTx('原运行仍可能执行。')) + '</b><small>' + esc(submission.runId) + '</small>' : '') +
+      '<button class="btn-mini" data-submission-reviewed="' + esc(submission.submissionId) + '">' +
+      esc(_schTx('已核对记录，允许新运行')) + '</button></span></div>' : '') +
+    previous.map(row => '<button class="btn-mini" data-reviewed-receipt="' + esc(row.submissionId) + '">' +
+      esc(_schTx('查询原运行')) + ' · ' + esc(row.runId) + '</button>').join('') +
     '<div class="sch-run-drawer-body"' + (_schRunLoading[sid] ? ' aria-busy="true"' : '') + '>' +
     _schRunRowsHtml(sid) + '</div>';
 }
@@ -303,6 +322,29 @@ function _schRenderRunDrawer(focusDrawer) {
   if (retry) retry.addEventListener('click', () => _schToggleRuns(sid, true));
   const refresh = content.querySelector('[data-run-refresh]');
   if (refresh) refresh.addEventListener('click', () => _schToggleRuns(sid, true));
+  const reviewed = content.querySelector('[data-submission-reviewed]');
+  if (reviewed) reviewed.addEventListener('click', async () => {
+    const title = _schTx('允许再次独立运行？');
+    const record = _schSubmission(sid);
+    const message = record?.legacy ? _schTx('旧版服务无法确认上次提交。下次运行可能重复执行相同工作。')
+      : _schTx('原运行仍可能执行。下次运行将独立提交，可能重复执行相同工作。') + ' ' + (record?.runId || '');
+    const confirmed = window.SoduWorkConfirmDialog?.open
+      ? await window.SoduWorkConfirmDialog.open({ title, message, confirm: _schTx('允许新运行'), cancel: _schTx('取消') })
+      : window.confirm(message);
+    if (!confirmed || scope !== _schScope || _schRunOpen !== sid) return;
+    try {
+      await SoduWorkAPI.allowNewManualSubmission(sid, reviewed.getAttribute('data-submission-reviewed'));
+      if (scope === _schScope) _renderSchPanel();
+    } catch (error) { if (scope === _schScope && typeof petSay === 'function') petSay(_schTx(error.message)); }
+  });
+  content.querySelectorAll('[data-reviewed-receipt]').forEach(button => button.addEventListener('click', async () => {
+    try {
+      const receipt = await SoduWorkAPI.readReviewedManualSubmission(sid, button.getAttribute('data-reviewed-receipt'));
+      if (scope !== _schScope || _schRunOpen !== sid) return;
+      const label = { pending: '正在处理这次提交，请稍后查看。', accepted: '已找到上次提交的执行记录。', failed: '上次执行失败。' };
+      if (typeof petSay === 'function') petSay(_schTx(label[receipt.submissionState]) + ' ' + (receipt.error || receipt.scheduleRunId));
+    } catch (error) { if (scope === _schScope && typeof petSay === 'function') petSay(_schTx(error.message)); }
+  }));
   content.querySelectorAll('[data-run-chat]').forEach(button => button.addEventListener('click', () => {
     void _schOpenCachedRunConversation(sid, button.getAttribute('data-run-id'),
       button.getAttribute('data-run-chat'), scope);
@@ -334,24 +376,29 @@ async function _schToggleRuns(sid, force, source) {
   // this drawer was closed. Refresh its receipt and resume pending-run polling.
   const hasRows = Object.prototype.hasOwnProperty.call(_schRunRows, sid);
   _schRunLoading[sid] = true; delete _schRunErrors[sid];
+  const submission = _schSubmission(sid);
   if (!hasRows) _schRenderRunDrawer(false);
   try {
     const rows = await SoduWorkAPI.listScheduleRuns(sid, 20);
-    if (scope === _schScope) _schRunRows[sid] = rows;
+    if (scope === _schScope) {
+      _schRunRows[sid] = rows;
+      if (submission?.legacy || submission?.runId) _schReviewedHistoryId = submission.submissionId;
+    }
   } catch (error) {
     if (scope === _schScope) _schRunErrors[sid] = _schErrorText(error);
   } finally {
-    if (scope !== _schScope) return;
-    delete _schRunLoading[sid]; _schRenderRunDrawer(false);
-    // Ordinary chats emit no task-change event. Refresh only the open run
-    // history while a conversation receipt is pending; do not poll hidden UI.
-    if (_schRunOpen === sid && (_schRunRows[sid] || []).some(run =>
-      (run.receipt || {}).executionMode === 'soduwork.automation-conversation/v1' &&
-      ['starting', 'running', 'waiting'].includes(run.state))) {
-      clearTimeout(_schRunRefreshTimer);
-      _schRunRefreshTimer = setTimeout(() => {
-        if (_schRunOpen === sid) _schToggleRuns(sid, true);
-      }, 5000);
+    if (scope === _schScope) {
+      delete _schRunLoading[sid]; _schRenderRunDrawer(false);
+      // Ordinary chats emit no task-change event. Refresh only the open run
+      // history while a conversation receipt is pending.
+      if (_schRunOpen === sid && (_schRunRows[sid] || []).some(run =>
+        (run.receipt || {}).executionMode === 'soduwork.automation-conversation/v1' &&
+        ['starting', 'running', 'waiting'].includes(run.state))) {
+        clearTimeout(_schRunRefreshTimer);
+        _schRunRefreshTimer = setTimeout(() => {
+          if (_schRunOpen === sid) _schToggleRuns(sid, true);
+        }, 5000);
+      }
     }
   }
 }

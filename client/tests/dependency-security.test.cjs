@@ -30,9 +30,9 @@ test('packaged desktop dependencies keep the audited security baseline', () => {
   assert.ok(atLeast(builder, '26.15.3'), `electron-builder ${builder} is below 26.15.3`);
   assert.ok(atLeast(pkg.devDependencies.electron, '44.9.1'));
   assert.match(pkg.devDependencies['electron-builder'], /26\.15\.3/);
-  // SDK 1.4 has no internal shrinkwrap, so audited dependency overrides can take effect.
-  assert.equal(pkg.dependencies['@earendil-works/pi-coding-agent'], '1.4.0');
-  assert.equal(pi, '1.4.0');
+  // SDK 1.7 has no internal shrinkwrap, so audited dependency overrides can take effect.
+  assert.equal(pkg.dependencies['@earendil-works/pi-coding-agent'], '1.7.0');
+  assert.equal(pi, '1.7.0');
   assert.equal(lock.packages['node_modules/@earendil-works/pi-coding-agent'].hasShrinkwrap, undefined);
   for (const [name, row] of Object.entries(lock.packages)) {
     if (name.endsWith('/undici')) {

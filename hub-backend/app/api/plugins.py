@@ -961,13 +961,18 @@ async def start_run(
         source = await session.get(am.WorkflowRun, source_id) if source_id else None
         if source_id and source is None:
             raise ValueError("要续接的历史流程不存在")
-        starter = workflow_engine.start_from_evidence if source else workflow_engine.start
-        extra = ({"source_run": source, "target_key": str(body.get("startAtNode") or "")}
-                 if source else {})
-        run = await starter(
-            session, task, binding, inputs, actor_id=str(user.id),
-            execution=body.get("execution"), instruction=str(body.get("instruction") or ""),
-            repo_id=str(body.get("repoId") or ""), **extra)
+        actor_id = str(user.id)
+        execution, instruction = body.get("execution"), str(body.get("instruction") or "")
+        repo_id = str(body.get("repoId") or "")
+        if source is not None:
+            run = await workflow_engine.start_from_evidence(
+                session, task, binding, inputs, source_run=source,
+                target_key=str(body.get("startAtNode") or ""), actor_id=actor_id,
+                execution=execution, instruction=instruction, repo_id=repo_id)
+        else:
+            run = await workflow_engine.start(
+                session, task, binding, inputs, actor_id=actor_id, execution=execution,
+                instruction=instruction, repo_id=repo_id)
     except ValueError as e:
         raise _conflict(e) from e
     await audit.log(session, user, "plugin.run", "workflow_run", run.id, task.title,

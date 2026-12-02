@@ -27,6 +27,11 @@ export default function QuotaMembers({ config, onConfig, revision }) {
     const timer = setTimeout(() => {
       api.quotaMembers({ q: q.trim(), limit: PAGE_SIZE, offset, ...(status ? { isActive: status === 'active' } : {}) }).then(next => {
         if (!active) return
+        const lastOffset = Math.max(0, Math.ceil(next.total / PAGE_SIZE) - 1) * PAGE_SIZE
+        if (offset > lastOffset) {
+          setOffset(lastOffset)
+          return
+        }
         setPage(next); setLoading(false)
       }).catch(e => { if (active) { setError(e.message); setLoading(false) } })
     }, q ? 250 : 0)

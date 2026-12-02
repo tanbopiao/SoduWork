@@ -441,7 +441,7 @@
     }
     if (!requestsAllowed()) throw authRequired();
   }
-  async function hubFetch(url, options) {
+  async function hubFetch(url, options, onSend) {
     var requestHub = base(), path = String(url).slice((requestHub + '/api/v1').length).split('?')[0];
     if (publicRequest(path)) return fetch(url, options);
     var epoch = _registrationEpoch;
@@ -455,6 +455,7 @@
     for (var key of Object.keys(headers)) if (/^(authorization|x-soduwork-secret|x-soduwork-device)$/i.test(key)) delete headers[key];
     Object.assign(headers, authHeaders(false));
     try {
+      onSend?.();
       var response = await fetch(url, Object.assign({}, options, { headers: headers, signal: signal }));
       if (lifetime?.aborted) {
         await response.body?.cancel?.().catch(function () {});
@@ -740,12 +741,15 @@
     var o = Object.assign({ headers: {} }, opts || {});
     delete o.taskScope;
     delete o.sessionRead;
+    delete o.onSend;
+    delete o.noAuthReplay;
+    delete o.startingReceipt;
     o.headers = Object.assign(authHeaders(true), o.headers);
     var auth = requestAuth();
     if (trace?.requestId && !Object.keys(o.headers).some(key => key.toLowerCase() === 'x-request-id')) o.headers['X-Request-ID'] = trace.requestId;
     if (!o.signal) o.signal = _abortSignal(DEFAULT_TIMEOUT);
     var res;
-    try { res = await hubFetch(apiUrl(path), o); }
+    try { res = await hubFetch(apiUrl(path), o, opts?.onSend); }
     catch (error) {
       if (error?.connectivityHandled || error?.code === 'STALE_TASK_SCOPE') throw error;
       global.RequirementDiagnostics?.http(global.RequirementDiagnostics.emit,path,o.body,{},0);
@@ -757,7 +761,13 @@
      * Update connectivity centrally even when errors propagate to the UI.
      */
     mark(true);
-    var txt = await res.text();
+    var txt;
+    try { txt = await res.text(); }
+    catch (error) {
+      if (opts?.startingReceipt && !res.ok) throw httpError(res, '');
+      if (opts?.startingReceipt) throw Object.assign(Error('无法读取会话确认回执'), { code: 'ACK_RESPONSE_LOST' });
+      throw error;
+    }
     try { global.RequirementDiagnostics?.http(global.RequirementDiagnostics.emit,path,o.body,JSON.parse(txt),res.status); } catch (_) {}
     if (requestScope !== taskStorageKey('ops')) throw staleTaskScope();
     assertRequestAuth(auth, false);
@@ -768,7 +778,7 @@
      */
     if (res.status === 401 && !retried && auth.session && requestsAllowed() && path !== '/clients/register') {
       try {
-        if (await refreshDeviceSession(auth.session)) return jfetch(path, Object.assign({}, opts, { taskScope: requestScope }), true, trace);
+        if (await refreshDeviceSession(auth.session) && !opts?.noAuthReplay) return jfetch(path, Object.assign({}, opts, { taskScope: requestScope }), true, trace);
       } catch (e) { if (registrationBoundaryError(e)) throw e; /* Preserve the original 401 error details. */ }
       /*
        * A failed refresh can reflect a transient network error. Preserve the original 401 and
@@ -2581,12 +2591,20 @@
       var r = await jfetch('/schedules/' + encodeURIComponent(sid) + '/runs' + q);
       mark(true); return (r && r.items) || [];
     },
+    ...global.SoduWorkManualSubmissions?.create({ automationOperationScope, assertAutomationScope, jfetch,
+      runSchedule: (sid, options) => SoduWorkAPI.runSchedule(sid, options) }),
     async runSchedule(sid, options) {
       var operation = automationOperationScope();
       var epoch = _registrationEpoch, hub = base(), owner = taskStorageKey('ops');
       var body = options && options.instanceId ? { instanceId: String(options.instanceId) } : {};
-      var r = await jfetch('/schedules/' + encodeURIComponent(sid) + '/run', {
-        method: 'POST', taskScope: operation.taskScope, body: JSON.stringify(body)
+      var endpoint = '/schedules/' + encodeURIComponent(sid) + '/run';
+      if (options?.submissionId) {
+        body.submissionId = options.submissionId;
+        endpoint = '/schedules/' + encodeURIComponent(sid) + '/manual-submissions/' + encodeURIComponent(body.submissionId);
+      }
+      var r = await jfetch(endpoint, {
+        method: 'POST', taskScope: operation.taskScope, body: JSON.stringify(body),
+        ...(options?.manualSubmission && { noAuthReplay: true, onSend: options.onSend, redirect: 'error', cache: 'no-store' })
       });
       assertAutomationScope(operation);
       if (r && (r.conversationInput || String(r.modelSource || '').trim().toLowerCase() === 'device')) {
@@ -2624,7 +2642,10 @@
       assertAutomationScope(operation);
       // Wake only after the Hub accepts the run. The native worker coalesces wakes;
       // an older/unavailable bridge must not turn an accepted run into a UI error.
-      if (epoch === _registrationEpoch && hub === base() && owner === taskStorageKey('ops') && r && r.ok !== false) {
+      const acceptedRunId = r?.scheduleRunId || (!options?.submissionId && r?.runId);
+      if (epoch === _registrationEpoch && hub === base() && owner === taskStorageKey('ops') &&
+          r?.ok === true && typeof acceptedRunId === 'string' && acceptedRunId.trim() && !r.replayed &&
+          (!options?.submissionId || (r.submissionId === options.submissionId && r.submissionState === 'accepted'))) {
         var bridge = global.soduWorkAPI;
         try {
           if (bridge && typeof bridge.automationConversationsWake === 'function') {
@@ -2634,9 +2655,10 @@
       }
       mark(true); return r;
     },
-    async acknowledgeScheduleRun(runId, body) {
+    async acknowledgeScheduleRun(runId, body, startingReceipt = false) {
       var r = await jfetch('/automation-conversations/' + encodeURIComponent(runId) + '/state', {
-        method: 'POST', body: JSON.stringify(body || {})
+        method: 'POST', body: JSON.stringify(body || {}),
+        ...(startingReceipt && { startingReceipt: true, noAuthReplay: true, redirect: 'error', cache: 'no-store' })
       });
       mark(true); return r;
     },
@@ -2962,8 +2984,11 @@
     /* Task image and document attachments. */
     attachmentUrl(a) { return base() + (a && a.url || ''); },   // Absolute URL for images and external links.
     async listAttachments(tid) {
-      try { var l = await jfetch('/tasks/' + encodeURIComponent(tid) + '/attachments'); return l || []; }
+      let rows;
+      try { rows = await jfetch('/tasks/' + encodeURIComponent(tid) + '/attachments'); }
       catch (e) { markFromError(e); throw e; }
+      if (!Array.isArray(rows)) throw Error('交付回执格式无效');
+      return rows;
     },
     async getAcceptanceContext(tid) {
       try { return await jfetch('/tasks/' + encodeURIComponent(tid) + '/acceptance-context'); }

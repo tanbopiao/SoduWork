@@ -15,7 +15,6 @@ export async function readDocx(buffer) {
   const styleXml = await zip.file('word/styles.xml')?.async('string') || ''
   const numberingXml = await zip.file('word/numbering.xml')?.async('string') || ''
   if (/<!DOCTYPE|<!ENTITY/i.test(documentXml + styleXml)) throw Error('LEGAL_IMPORT_DOCX')
-  if (/<w:(?:ins|del|moveFrom|moveTo)\b/.test(documentXml)) throw Error('LEGAL_IMPORT_REVISIONS')
   const hints = [...(documentXml + styleXml).matchAll(/<w:lang\b[^>]*>/g)]
     .flatMap(match => [...match[0].matchAll(/w:(?:val|eastAsia)="([^"]+)"/g)].map(value => value[1]))
   let omitted = files.some(file => /^word\/(?:header|footer|comments)\d*\.xml$/.test(file.name))

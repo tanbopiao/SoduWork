@@ -5,17 +5,23 @@ const { taskPrompt } = require('./task-turn');
 const { MAX_BYTES, MAX_FILES } = require('./attachments');
 const { fetchWithDeviceAuthRetry } = require('../device-auth-request');
 
-async function request(identity, route, body) {
+async function request(identity, route, body, startingReceipt = false) {
   const response = await fetchWithDeviceAuthRetry(identity, String(identity.hub).replace(/\/+$/, '') + '/api/v1' + route, {
     method: body ? 'POST' : 'GET', redirect: 'error',
     headers: { 'Content-Type': 'application/json' },
     ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(20000),
+    ...(startingReceipt && { noAuthReplay: true }),
   });
   let data = {};
-  try { data = await response.json(); }
-  catch (_) { data = {}; }
+  try { data = (await response.json()) ?? {}; }
+  catch (_) {
+    if (startingReceipt && response.ok && response.status !== 204) {
+      throw Object.assign(Error('无法读取会话确认回执'), { code: 'ACK_RESPONSE_LOST' });
+    }
+    data = {};
+  }
   require('../requirement-diagnostics.cjs').http(identity, route, body, data, response.status);
-  if (!response.ok || data.ok === false) {
+  if (!response.ok || data?.ok === false) {
     const status = Number(response.status) || 0;
     const error = new Error(typeof data.detail === 'string' ? data.detail
       : typeof data.detail?.message === 'string' ? data.detail.message

@@ -54,6 +54,27 @@ test('table paragraphs use their own layout and unresolved revisions with altern
   await assert.rejects(readDocx(await word(`<x:ins xmlns:x="${ns}">${p('Revision')}</x:ins>`)), /LEGAL_IMPORT_REVISIONS/)
 })
 
+test('unresolved formatting and table revisions must be reviewed before importing', async t => {
+  const revision = 'w:id="1" w:author="Reviewer"'
+  const examples = {
+    paragraph: p('Terms', `<w:jc w:val="center"/><w:pPrChange ${revision}><w:pPr><w:jc w:val="left"/></w:pPr></w:pPrChange>`),
+    run: `<w:p><w:r><w:rPr><w:b/><x:rPrChange xmlns:x="${ns}" ${revision}><w:rPr/></x:rPrChange></w:rPr><w:t>Terms</w:t></w:r></w:p>`,
+    cell: `<w:tbl><w:tr><w:tc><w:tcPr><w:cellDel ${revision}/></w:tcPr>${p('Terms')}</w:tc></w:tr></w:tbl>`,
+    section: p('Terms') + `<w:sectPr><w:sectPrChange ${revision}><w:sectPr/></w:sectPrChange></w:sectPr>`,
+  }
+  for (const [name, body] of Object.entries(examples)) {
+    await t.test(name, async () => {
+      await assert.rejects(readDocx(await word(body)), /LEGAL_IMPORT_REVISIONS/)
+    })
+  }
+})
+
+test('resolved run formatting still imports when markup is mentioned in an XML comment', async () => {
+  const body = '<!-- reviewed <w:ins/> -->' +
+    '<w:p><w:r w:rsidRPr="00112233"><w:rPr><w:b/></w:rPr><w:t>Terms</w:t></w:r></w:p>'
+  assert.match((await readDocx(await word(body))).html, /<strong>Terms<\/strong>/)
+})
+
 test('shared HTML policy only preserves bounded typographic styles', () => {
   const clean = globalThis.SoduWorkLegalHtml.safeStyle('margin-bottom:8pt;line-height:1.5;text-indent:-18pt;position:fixed;inset:0;background:url(https://untrusted.test);font-size:0;opacity:0;color:transparent;width:99999px;--bad:1;line-height:expression(x);margin-top:9999pt')
   assert.equal(clean, 'margin-bottom:8pt;line-height:1.5;text-indent:-18pt')

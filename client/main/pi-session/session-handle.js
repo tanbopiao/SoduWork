@@ -30,11 +30,7 @@ function create(ctx) {
   function completedJournal() {
     const journal = ctx.completedOutputJournal;
     return journal && journal.startedAt === ctx.run.startedAt && journal.changes === ctx.handle.fileChanges
-      ? journal.changes : null;
-  }
-  function completedOutputs(scanned) {
-    const journal = completedJournal();
-    return journal ? require('./outputs').withJournal(scanned, journal) : scanned;
+      ? journal : null;
   }
   return {
 ref: ctx.ref,
@@ -63,16 +59,20 @@ outputs() {
     },
 outputSnapshot() {
       const since = outputsSince();
-      return { ...completedOutputs(require('./outputs').scan(ctx.effectiveCwd, since, ctx.run.startedAt || 0, completedJournal())),
-        pluginSince: ctx.pluginOutputSince, pluginValidation: require('./plugin-generation-gate.cjs').records(ctx.handle), fileChanges: ctx.handle.fileChanges || null };
+      const fileChanges = ctx.handle.fileChanges || null, journal = completedJournal();
+      const scanned = require('./outputs').scan(ctx.effectiveCwd, since, ctx.run.startedAt || 0, journal?.changes);
+      return { ...scanned, ...(journal ? { turnManifestRevision: journal.manifestRevision } : {}),
+        pluginSince: ctx.pluginOutputSince, pluginValidation: require('./plugin-generation-gate.cjs').records(ctx.handle), fileChanges };
     },
 async outputSnapshotAsync() {
       const since = outputsSince();
       const turnSince = ctx.run.startedAt || 0, fileChanges = ctx.handle.fileChanges || null;
-      const scanned = await require('./outputs').scanAsync(ctx.effectiveCwd, since, turnSince, completedJournal());
-      if ((ctx.run.startedAt || 0) !== turnSince || (ctx.handle.fileChanges || null) !== fileChanges)
+      const journal = completedJournal();
+      const scanned = await require('./outputs').scanAsync(ctx.effectiveCwd, since, turnSince, journal?.changes);
+      if ((ctx.run.startedAt || 0) !== turnSince || (ctx.handle.fileChanges || null) !== fileChanges || completedJournal() !== journal)
         throw Error('当前轮次的成果已变化，请刷新后重试');
-      return { ...completedOutputs(scanned), pluginSince: ctx.pluginOutputSince, pluginValidation: require('./plugin-generation-gate.cjs').records(ctx.handle), fileChanges };
+      return { ...scanned, ...(journal ? { turnManifestRevision: journal.manifestRevision } : {}),
+        pluginSince: ctx.pluginOutputSince, pluginValidation: require('./plugin-generation-gate.cjs').records(ctx.handle), fileChanges };
     },
 fileChanges: null,
 model: ctx.prep.model,

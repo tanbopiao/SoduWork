@@ -36,6 +36,17 @@ test('Chinese filenames and word boundaries',()=>{
   assert.equal(links.mentions('生成 report.html 和 汇报 方案.pdf',files).length,2);
   assert.equal(links.mentions('other-report.html.bak',files).length,0);
 });
+test('encoded sandbox aliases match a single indexed literal filename', () => {
+  const rows = [
+    { artifactId: 'space', name: '100 ?.txt', relative: 'source/100 ?.txt' },
+    { artifactId: 'percent', name: '100%20?.txt', relative: 'other/100%20?.txt' },
+  ];
+  const alias = name => 'sandbox:/mnt/data/' + encodeURIComponent(name);
+  for (const row of rows) assert.equal(links.fileTarget(alias(row.name), rows), row);
+  const ambiguous = [...rows, { ...rows[1], artifactId: 'duplicate', relative: 'another/100%20?.txt' }];
+  assert.equal(links.fileTarget(alias(rows[1].name), ambiguous), null);
+  assert.equal(links.fileTarget(alias('../' + rows[0].name), rows), null);
+});
 test('settled and controlled completion refresh without a streaming transition',()=>{
   assert(links.shouldRefresh({kind:'settled',snapshot:{status:'idle'}},{status:'idle'}));
   assert(links.shouldRefresh({kind:'delivery-sync',snapshot:{status:'idle'}},{status:'idle'}));

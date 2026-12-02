@@ -29,10 +29,71 @@ from app.schema_migrations import (
 
 OLD_MERGE = "0067_merge_release_account_ownership"
 CANONICAL_MERGE = "0067_merge_account_ownership"
-CURRENT_HEAD = "0097_model_advertised_window"
+CURRENT_HEAD = "0102_merge_upstream_main_20261202"
 
 
 class IntegratedMigrationHistoryTests(unittest.TestCase):
+    def test_mcp_receipt_upgrade_downgrade_preserves_existing_workflow(self):
+        with tempfile.TemporaryDirectory(prefix="soduwork-mcp-schema-") as temporary:
+            database = Path(temporary) / "test.db"
+            with closing(sqlite3.connect(database)) as connection:
+                connection.executescript("""
+                    CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY);
+                    INSERT INTO alembic_version VALUES ('0097_model_advertised_window');
+                    CREATE TABLE automation_workflow_run (id VARCHAR(36) PRIMARY KEY, state TEXT);
+                    INSERT INTO automation_workflow_run VALUES ('existing', 'running');
+                    -- Local adaptation: fork migrations 0098-0101 alter tables
+                    -- that the full baseline creates in 0001/0002/0031.
+                    CREATE TABLE integration (id VARCHAR(36) PRIMARY KEY);
+                    CREATE TABLE automation_approval_decision (
+                        id VARCHAR(36) PRIMARY KEY, request_id VARCHAR(36), user_id VARCHAR(36));
+                    CREATE TABLE automation_approval_request (
+                        id VARCHAR(36) PRIMARY KEY, status TEXT, resolved_at TIMESTAMP,
+                        artifact_version_id VARCHAR(36), action VARCHAR(36),
+                        environment_id VARCHAR(36), created_at TIMESTAMP);
+                """)
+            environment = {"DATABASE_URL": "sqlite+aiosqlite:///" + database.as_posix(),
+                           "SODUWORK_DATA_ROOT": str(Path(temporary) / "data")}
+            with patch.dict(os.environ, environment):
+                get_settings.cache_clear()
+                try:
+                    config = _config()
+                    command.upgrade(config, "head")
+                    with closing(sqlite3.connect(database)) as connection:
+                        self.assertEqual(connection.execute(
+                            "SELECT * FROM automation_workflow_run").fetchone(), ("existing", "running", None))
+                        columns = connection.execute("PRAGMA table_info(mcp_task_create_receipt)").fetchall()
+                        self.assertEqual([column[1] for column in columns],
+                                         ["id", "request_digest", "task_id", "direct_started",
+                                          "result", "legacy_until"])
+                        self.assertEqual([column[1] for column in columns if column[5]], ["id"])
+                        insert = "INSERT INTO mcp_task_create_receipt (id,request_digest,task_id) VALUES (?,?,?)"
+                        connection.execute(insert, ("fixture-key", "digest", "task"))
+                        self.assertEqual(connection.execute(
+                            "SELECT direct_started, result, legacy_until FROM mcp_task_create_receipt"
+                        ).fetchone(), (0, None, None))
+                        with self.assertRaises(sqlite3.IntegrityError):
+                            connection.execute(insert, ("fixture-key", "other-digest", "task2"))
+                        connection.rollback()
+                    command.downgrade(config, "0098_main_workflow_poll_fairness")
+                    with closing(sqlite3.connect(database)) as connection:
+                        self.assertEqual(connection.execute(
+                            "SELECT * FROM automation_workflow_run").fetchone(), ("existing", "running", None))
+                        self.assertFalse(connection.execute(
+                            "PRAGMA table_info(mcp_task_create_receipt)").fetchall())
+                    command.downgrade(config, "0097_model_advertised_window")
+                    with closing(sqlite3.connect(database)) as connection:
+                        self.assertEqual(connection.execute(
+                            "SELECT * FROM automation_workflow_run").fetchone(), ("existing", "running"))
+                    command.upgrade(config, "head")
+                    with closing(sqlite3.connect(database)) as connection:
+                        self.assertEqual(connection.execute("SELECT version_num FROM alembic_version").fetchone(),
+                                         (CURRENT_HEAD,))
+                        self.assertEqual(connection.execute(
+                            "SELECT COUNT(*) FROM mcp_task_create_receipt").fetchone(), (0,))
+                finally:
+                    get_settings.cache_clear()
+
     def test_chat_source_migration_preserves_original_receipts_and_counters(self):
         from importlib import import_module
         migration = import_module("migrations.versions.0096_usage_chat_source")
@@ -130,6 +191,16 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
         script = ScriptDirectory.from_config(_config())
         self.assertEqual(script.get_heads(), [CURRENT_HEAD])
         expected = {
+            # Local adaptation chain: fork migrations 0098-0101 merged with
+            # upstream main at 0102 (single head).
+            CURRENT_HEAD: ("0101_approval_request_active_gate_unique",
+                           "0099_main_mcp_task_receipts"),
+            "0101_approval_request_active_gate_unique": "0100_approval_decision_actor_unique",
+            "0100_approval_decision_actor_unique": "0099_run_quality_report",
+            "0099_run_quality_report": "0098_integration_ingest_token_hash",
+            "0098_integration_ingest_token_hash": "0097_model_advertised_window",
+            "0099_main_mcp_task_receipts": "0098_main_workflow_poll_fairness",
+            "0098_main_workflow_poll_fairness": "0097_model_advertised_window",
             "0095_business_record_source": "0094_review_recipient",
             "0097_model_advertised_window": "0096_usage_chat_source",
             "0096_usage_chat_source": "0095_business_record_source",

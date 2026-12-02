@@ -52,6 +52,58 @@ test('automation opens and sends an ordinary chat, with complete materials and n
   await worker.tick(); assert.equal(f.calls.length, 2);
 });
 
+test('keyed inbox worker recovers a lost starting acknowledgement without resending or creating another chat', async () => {
+  const f = fixture(), original = f.deps.request;
+  let starting = null;
+  f.deps.request = async (identity, route, body) => {
+    if (route.endsWith('/claim')) return { ok: true, input: f.input, keyedManualSubmission: true };
+    if (body?.state === 'starting') {
+      if (!starting) throw Error('lost starting ack');
+      return starting;
+    }
+    return original(identity, route, body);
+  };
+  const first = createWorker(f.deps); await first.tick();
+  assert.equal(f.record.phase, 'created'); assert.equal(f.calls.length, 1);
+  const resumed = createWorker(f.deps);
+  const valid = { ok: true, state: 'starting', scheduleRunId: 'run-1', instanceId: 'worker', conversationId: 'chat-1' };
+  for (const ack of [{}, { ...valid, state: 'failed' }, { ...valid, observeOnly: true }, { ...valid, instanceId: 'other' },
+    { ...valid, conversationId: 'other-chat' }, { ...valid, scheduleRunId: 'other-run' }]) {
+    starting = ack; await resumed.tick();
+    assert.deepEqual(f.calls.map(call => call[0]), ['open']);
+  }
+  starting = valid; await resumed.tick();
+  assert.deepEqual(f.calls.map(call => call[0]), ['open', 'open', 'send']);
+  assert.equal(f.calls[1][1].chatId, 'chat-1', 'reattach to the original chat whose binding the Hub confirmed');
+  await resumed.tick();
+  assert.equal(f.calls.filter(call => call[0] === 'send').length, 1);
+});
+
+test('native worker reconfirms only a lost starting reply, once, before its first model send', async () => {
+  const valid = { ok: true, state: 'starting', scheduleRunId: 'run-1', instanceId: 'worker', conversationId: 'chat-1' };
+  const loss = new TypeError('fetch failed'), unreadable = Object.assign(Error(), { code: 'ACK_RESPONSE_LOST' });
+  for (const [replies, expectedCalls, sends] of [
+    [[loss, valid], 2, 1], [[unreadable, valid], 2, 1], [[loss, loss], 2, 0],
+    [[Object.assign(Error(), { status: 409 }), valid], 1, 0],
+    [[{ ...valid, state: 'failed' }, valid], 1, 0], [[{ ...valid, instanceId: 'other' }, valid], 1, 0],
+  ]) {
+    const f = fixture(), original = f.deps.request, attempts = [];
+    f.deps.request = async (identity, route, body) => {
+      if (route.endsWith('/claim')) return { ok: true, input: f.input, keyedManualSubmission: true };
+      if (body?.state === 'starting') {
+        const reply = replies[attempts.length]; attempts.push({ route, body });
+        if (reply instanceof Error) throw reply;
+        return reply;
+      }
+      return original(identity, route, body);
+    };
+    await createWorker(f.deps).tick();
+    assert.equal(attempts.length, expectedCalls);
+    assert.equal(f.calls.filter(call => call[0] === 'send').length, sends);
+    if (expectedCalls === 2) assert.deepEqual(attempts[0], attempts[1]);
+  }
+});
+
 test('automation injects the locally stored model only after Hub claim', async () => {
   const f = fixture();
   f.input.scheduleId = 'schedule-1';

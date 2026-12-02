@@ -26,7 +26,7 @@ function setup() {
   global.window = global;
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/workspace/workspace-navigation.js'), 'utf8'), global);
   const navigation = global.WorkspaceNavigation;
-  return { global, state, navigation, shell, scroll, frames,
+  return { global, state, navigation, shell, scroll, frames, events,
     bindRenderer: () => { scope = 'scope-bound'; events.get('soduwork-device-auth')?.(); },
     switchOwner: value => { owner = value; scope = 'scope-' + value; } };
 }
@@ -114,6 +114,76 @@ test('restoration reopens the same chat with no first message and restores scrol
   assert.equal(input.payload.workspaceRestore, undefined);
   assert.equal(scroll.scrollTop, 330);
   assert.equal(scroll.__soduworkScrollFollow.follow, false);
+});
+
+for (const failure of ['failed page', 'rejected read']) {
+  test('a ' + failure + ' keeps the workspace bookmark through layout and close', async () => {
+    const { global, state, navigation, scroll, events } = setup();
+    let anchor = 104;
+    global.NativeChat.readingPosition = () => ({ top: scroll.scrollTop, follow: false, anchor: { index: anchor, offset: 5 } });
+    await navigation.record('create');
+    const saved = state.resolve({ panel: 'workspace' });
+    global.NativeChat.restoreReadingPosition = async () => {
+      anchor = 142;
+      if (failure === 'rejected read') throw Error('history unavailable');
+      return false;
+    };
+    assert.equal(await navigation.open('create', saved, () => true), true);
+    await navigation.record('create');
+    events.get('beforeunload')();
+    assert.equal(state.resolve({ panel: 'workspace' }).reading.anchor.index, 104);
+
+    scroll.__soduworkScrollFollow.interaction = 1;
+    assert.equal(await navigation.record('create'), false);
+    assert.equal(state.resolve({ panel: 'workspace' }).reading.anchor.index, 104);
+
+    scroll.__soduworkScrollFollow.interaction++;
+    scroll.__soduworkScrollFollow.intentUntil = Date.now() + 600;
+    scroll.scrollTop += 80;
+    anchor = 143;
+    assert.equal(await navigation.record('create'), true);
+    assert.equal(state.resolve({ panel: 'workspace' }).reading.anchor.index, 143);
+  });
+}
+
+test('a partial seek and a blank-margin click do not replace the saved bookmark', async () => {
+  const { global, state, navigation, scroll, events } = setup();
+  const follow = scroll.__soduworkScrollFollow;
+  let anchor = 104;
+  global.NativeChat.readingPosition = () => ({ top: scroll.scrollTop, follow: false, anchor: { index: anchor, offset: 5 } });
+  await navigation.record('create');
+  const saved = state.resolve({ panel: 'workspace' });
+  global.NativeChat.restoreReadingPosition = async () => {
+    scroll.scrollTop += 220;
+    anchor = 142;
+    follow.interaction = 1; // Blank-margin pointerdown interrupted the seek.
+    return false;
+  };
+  assert.equal(await navigation.open('create', saved, () => true), true);
+  assert.equal(state.resolve({ panel: 'workspace' }).reading.anchor.index, 104);
+
+  scroll.scrollTop += 40;
+  follow.interaction++; // A click after a further layout adjustment.
+  events.get('beforeunload')();
+  assert.equal(state.resolve({ panel: 'workspace' }).reading.anchor.index, 104);
+
+  follow.interaction++;
+  follow.intentUntil = Date.now() + 600;
+  scroll.scrollTop += 80;
+  anchor = 145;
+  assert.equal(await navigation.record('create'), true);
+  assert.equal(state.resolve({ panel: 'workspace' }).reading.anchor.index, 145);
+});
+
+test('a successful seek saves the restored workspace reading position', async () => {
+  const { global, state, navigation } = setup();
+  let messageStart = 103;
+  global.NativeChat.readingPosition = () => ({ top: 330, follow: false, messageStart, anchor: { index: 104, offset: 5 } });
+  await navigation.record('create');
+  const saved = state.resolve({ panel: 'workspace' });
+  global.NativeChat.restoreReadingPosition = async () => { messageStart = 80; return true; };
+  assert.equal(await navigation.open('create', saved, () => true), true);
+  assert.equal(state.resolve({ panel: 'workspace' }).reading.messageStart, 80);
 });
 
 test('switching pages while restoration is opening prevents a late scroll or navigation overwrite', async () => {

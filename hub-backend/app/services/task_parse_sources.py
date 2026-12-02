@@ -5,7 +5,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 log = logging.getLogger("uvicorn.error")
 
-async def _flow_choices(session: AsyncSession, client=None, *, limit=20) -> list[dict]:
+async def _flow_choices(
+    session: AsyncSession, client=None, *, limit=20, use_binding_ids: bool = False,
+) -> list[dict]:
     """List workflows available to the employee's organization without exposing other
     organizations' plugins to forms or model context.
     """
@@ -17,9 +19,10 @@ async def _flow_choices(session: AsyncSession, client=None, *, limit=20) -> list
             id="", project_id=None, repo_id="",
             owner_client_id=str(client.id), work_routing={})
         rows = await plugin_service.available_bindings(session, task)
+        identifier = "bindingId" if use_binding_ids else "key"
         out = []
         for workflow in rows or []:
-            key = str(workflow.get("key") or "").strip()
+            key = str(workflow.get(identifier) or "").strip()
             if not key or workflow.get("runnable") is False:
                 continue
             name = str(workflow.get("name") or key)

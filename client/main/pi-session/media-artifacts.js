@@ -113,8 +113,12 @@ function fromToolEvent(event) {
   return _fromGatewayEnvelope(result);
 }
 
+function _normalizeMimeType(value) {
+  return String(value || '').split(';', 1)[0].trim().toLowerCase();
+}
+
 function _safeFilename(raw, mimeType) {
-  const normalizedType = String(mimeType || '').split(';', 1)[0].trim().toLowerCase();
+  const normalizedType = _normalizeMimeType(mimeType);
   const wantedExtension = VIDEO_EXTENSIONS.get(normalizedType);
   if (!wantedExtension) throw new Error('视频结果的文件类型不受支持');
   let name = path.basename(String(raw || '').replace(/\\/g, '/'));
@@ -127,7 +131,7 @@ function _safeFilename(raw, mimeType) {
 }
 
 function _videoSignature(prefix, mimeType) {
-  const type = String(mimeType || '').split(';', 1)[0].trim().toLowerCase();
+  const type = _normalizeMimeType(mimeType);
   const raw = Buffer.isBuffer(prefix) ? prefix : Buffer.from(prefix || []);
   if (type === 'video/mp4' || type === 'video/quicktime') {
     return raw.length >= 12 && raw.subarray(4, 8).equals(Buffer.from('ftyp'));
@@ -320,13 +324,14 @@ async function materialize(artifact, identity, cwd, fetchImpl = global.fetch, ab
   finally { if (outputQueues.get(key) === running) outputQueues.delete(key); }
 }
 
-async function _materialize(artifact, identity, cwd, fetchImpl, abortSignal) {
-  if (!artifact || !['video', 'image'].includes(String(artifact.kind || '').toLowerCase())) {
+async function _materialize(rawArtifact, identity, cwd, fetchImpl, abortSignal) {
+  if (!rawArtifact || !['video', 'image'].includes(String(rawArtifact.kind || '').toLowerCase())) {
     throw new Error('视频结果格式无效');
   }
+  const artifact = { ...rawArtifact, mimeType: _normalizeMimeType(rawArtifact.mimeType) };
   const maxBytes = artifact.kind === 'image' ? IMAGE_MAX_BYTES : MAX_BYTES;
   let url = _attachmentUrl(artifact.url, identity && identity.hub);
-  if (!String(artifact.mimeType || '').startsWith(artifact.kind + '/')) throw new Error('媒体类型与结果不一致');
+  if (!artifact.mimeType.startsWith(artifact.kind + '/')) throw new Error('媒体类型与结果不一致');
   const parsedUrl = new URL(url);
   const pathMatch = parsedUrl.pathname.match(/(?:^|\/)attachments\/([A-Za-z0-9-]{8,64})$/);
   if (!pathMatch || (artifact.attachmentId && pathMatch[1] !== String(artifact.attachmentId))) {
@@ -363,9 +368,8 @@ async function _materialize(artifact, identity, cwd, fetchImpl, abortSignal) {
   if (advertised > maxBytes) {
     throw new Error(`媒体文件超过 ${Math.floor(maxBytes / (1024 * 1024))}MB 限制`);
   }
-  const responseType = String(response.headers && response.headers.get
-    ? response.headers.get('content-type') : '').split(';', 1)[0].trim().toLowerCase();
-  const expectedType = String(artifact.mimeType || '').split(';', 1)[0].trim().toLowerCase();
+  const responseType = _normalizeMimeType(response.headers?.get?.('content-type'));
+  const expectedType = artifact.mimeType;
   if (!VIDEO_EXTENSIONS.has(expectedType) || responseType !== expectedType) {
     throw new Error('视频下载响应的文件类型不一致');
   }

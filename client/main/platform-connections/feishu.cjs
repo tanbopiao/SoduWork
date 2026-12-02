@@ -100,6 +100,10 @@ async function request(identity, method, route, body) {
 }
 // Hub normalizes all MCP IDs to 36 characters; retain the IDs already saved by older clients.
 function registrationId(scope) { return ('soduwork-feishu-' + scope).slice(0, 36); }
+function scopedRegistration(id, scope) {
+  const suffix = String(id).match(/([a-f0-9]{16,32})$/)?.[1];
+  return Boolean(suffix && scope.startsWith(suffix));
+}
 function spec(scope, value) {
   const url = 'http://127.0.0.1:' + value.port + '/mcp';
   return { id: registrationId(scope), name: 'feishu', description: 'SoduWork 本机飞书个人账号连接',
@@ -123,8 +127,7 @@ async function register(identity, scope, value, guard = async () => {}, verifyLo
     const conflict = Object.assign(Error('已有同名个人连接。可管理原连接并更名，然后点击检查连接。'), { conflictId: existing.id });
     // Only try the stored masked credential on this exact loopback endpoint.
     // Require both the scoped ID suffix and an authenticated hit on our running proxy.
-    const suffix = String(existing.id).match(/([a-f0-9]{16,32})$/)?.[1];
-    if (!verifyLocal || !suffix || !scope.startsWith(suffix) || existing.type !== 'http' ||
+    if (!verifyLocal || !scopedRegistration(existing.id, scope) || existing.type !== 'http' ||
         !/^http:\/\/127\.0\.0\.1:\d{1,5}\/mcp$/.test(existing.url) || existing.headers?.Authorization !== '••••') throw conflict;
     await guard();
     const proof = verifyLocal();
@@ -258,8 +261,9 @@ async function startService(app, identity, scope, value, safeStorage, identityOf
     result = await register(identity, scope, {...value,port:boundPort}, guard, verifyLocal);
     await guard();
     value.port = boundPort;
-    lifecycle.bindRegistration(app, scope, result.registrationId, spec(scope,value).url);
+    value.registration = { id: result.registrationId, url: spec(scope, value).url };
     save(app, scope, value, safeStorage);
+    lifecycle.bindRegistration(app, scope, value.registration.id, value.registration.url);
   } catch (error) {
     ctl.abort(); active.removeEventListener('abort', stop); stop(); throw error;
   }
@@ -357,11 +361,32 @@ async function restore(app, identity, scope, safeStorage, identityOf, signal) {
   return { connected: result.connected, account: value.name || '飞书用户', description: result.warning };
 }
 
-async function disableRegistration(identity, scope, guard = async () => {}, binding) {
+function recoverRegistration(app, scope, safeStorage) {
+  let value;
+  try { value = read(app, scope, safeStorage); }
+  catch (_) { return null; }
+  if (!value?.bearer || !Number.isInteger(value.port) || value.port < 1 || value.port > 65535) return null;
+  const { id, url } = spec(scope, value);
+  const saved = value.registration;
+  // A legacy registration is authoritative only if an earlier successful
+  // connection saved that exact, independently verified binding.
+  if (saved?.url === url && typeof saved.id === 'string' && scopedRegistration(saved.id, scope))
+    return { id: saved.id, url };
+  return { id, url };
+}
+
+async function disableRegistration(identity, scope, guard = async () => {}, binding, recovering = false) {
   await guard();
   const current = await request(identity, 'GET', '/mcp-servers');
   const id = binding?.id || registrationId(scope);
   if (!Array.isArray(current.personal)) throw Error('无法确认现有连接，请刷新后重试');
+  if (recovering) {
+    const unresolved = current.personal.some(row => row.name === 'feishu' && row.enabled !== false &&
+      scopedRegistration(row.id, scope) &&
+      (row.id !== binding?.id || row.url !== binding?.url || row.type !== 'http'));
+    if (unresolved) throw Error('本机授权已清理，请在连接器设置中核对原飞书登记，停用后重试断开');
+    if (!binding) return;
+  }
   const row = current.personal.find(item => item.id === id);
   if (!row) return;
   if (row.name !== 'feishu' || (binding && row.url !== binding.url)) throw Error('本机飞书注册记录已变化，请检查连接器设置');
@@ -376,4 +401,4 @@ async function disableRegistration(identity, scope, guard = async () => {}, bind
 function closeScope(scope) { servers.get(scope)?.close(); }
 
 function closeAll() { for (const server of [...servers.values()]) server.close(); }
-module.exports = { verifyCredentials, read, save, connect, restore, closeAll, closeScope, registrationId, disableRegistration, register, createProxy, ensureToken };
+module.exports = { verifyCredentials, read, save, connect, restore, closeAll, closeScope, registrationId, recoverRegistration, disableRegistration, register, createProxy, ensureToken };

@@ -34,14 +34,14 @@ function read(root, file, { maxBytes = MAX_BYTES, prefix = false, maxFileBytes =
     return { bytes, stat: after, revision: crypto.createHash('sha256').update(bytes).digest('hex') };
   } finally { fs.closeSync(fd); }
 }
-function digest(root, file) {
+function digest(root, file, maxBytes = Infinity) {
   assertNoLinks(root, file);
   const before = fs.lstatSync(file, { bigint: true });
-  if (!before.isFile() || before.isSymbolicLink()) throw Error('Invalid conversation metadata');
-  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  if (!before.isFile() || before.isSymbolicLink() || Number(before.size) > maxBytes) throw Error('Invalid conversation metadata');
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
   try {
     const opened = fs.fstatSync(fd, { bigint: true });
-    if (!opened.isFile() || identity(opened) !== identity(before)) throw Error('Conversation metadata changed');
+    if (!opened.isFile() || Number(opened.size) > maxBytes || identity(opened) !== identity(before)) throw Error('Conversation metadata changed');
     const hash = crypto.createHash('sha256'), buffer = Buffer.alloc(64 * 1024);
     const limit = Number(opened.size) + 1; let size = 0;
     while (size < limit) {
@@ -57,4 +57,28 @@ function digest(root, file) {
     return { stat: after, revision: hash.digest('hex') };
   } finally { fs.closeSync(fd); }
 }
-module.exports = { read, digest, MAX_BYTES };
+
+async function digestAsync(root, file, maxBytes) {
+  assertNoLinks(root, file);
+  const before = await fs.promises.lstat(file, { bigint: true });
+  if (!before.isFile() || before.size > BigInt(maxBytes)) throw Error('Invalid conversation metadata');
+  const expected = stamp(before);
+  const handle = await fs.promises.open(file,
+    fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+  try {
+    if (stamp(await handle.stat({ bigint: true })) !== expected) throw Error('Conversation metadata changed');
+    const hash = crypto.createHash('sha256');
+    let size = 0;
+    for await (const chunk of handle.createReadStream({ autoClose: false, end: Number(before.size) })) {
+      size += chunk.length;
+      hash.update(chunk);
+    }
+    assertNoLinks(root, file);
+    const after = await fs.promises.lstat(file, { bigint: true });
+    if (!after.isFile() || size !== Number(before.size) || stamp(after) !== expected ||
+        stamp(await handle.stat({ bigint: true })) !== expected) throw Error('Conversation metadata changed');
+    return { stat: after, revision: hash.digest('hex') };
+  } finally { await handle.close(); }
+}
+
+module.exports = { read, digest, digestAsync, MAX_BYTES };

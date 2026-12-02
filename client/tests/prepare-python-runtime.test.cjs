@@ -110,6 +110,23 @@ test('failed dependency installation preserves the previous environment and remo
   assert.deepEqual(fs.readdirSync(path.join(root, '.runtime')), ['python']);
 });
 
+test('staging cleanup adds its diagnostic without hiding the extraction error', async t => {
+  const { options, root } = fixture(t);
+  const remove = fs.rmSync;
+  const extractError = new Error('fixture extraction failed');
+  const cleanupError = new Error('fixture staging cleanup failed');
+  const stagingPrefix = path.join(root, '.runtime', 'python-stage-');
+  t.mock.method(fs, 'rmSync', (file, ...args) => {
+    if (typeof file === 'string' && file.startsWith(stagingPrefix)) throw cleanupError;
+    return remove(file, ...args);
+  });
+  await assert.rejects(runtime.prepare({ ...options, extract: async () => { throw extractError; } }), error => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors, [extractError, cleanupError]);
+    return true;
+  });
+});
+
 test('relocation failure restores the previously working artifact', async t => {
   const { options } = fixture(t);
   const prepared = await runtime.prepare(options);

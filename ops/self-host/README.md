@@ -72,6 +72,8 @@ python3 ops/self-host/deploy.py up --no-build
 
 `deployment.json` contains instance credentials and keys. Keep it private. Business data and files live in Docker named volumes prefixed by its `project` value. **The configuration directory alone is not a business-data backup.** Stopping preserves volumes; Docker Desktop resets, uninstallation, or manual volume deletion can destroy them.
 
+This launcher uses the instance's own PostgreSQL volume and settings from its private `deployment.json`. Docker client and proxy settings are still available to the Docker CLI. Environment variables and `.env` files from other deployments cannot select an additional database for this stack.
+
 ## Team access and execution
 
 Hub binds to loopback; PostgreSQL has no published host port. For team access, configure your own HTTPS reverse proxy to `127.0.0.1:18989`, supporting WebSockets and long-lived streaming. Set the public origin when first initializing:

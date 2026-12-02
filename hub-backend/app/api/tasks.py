@@ -2134,10 +2134,10 @@ async def set_review_recipient(
     except ValueError as exc:
         raise HTTPException(404, "需求不存在") from exc
     task = await session.get(Task, tid, populate_existing=True)
-    if not await task_requirements.can_read(session, client, task):
+    if task is None or not await task_requirements.can_read(session, client, task):
         raise HTTPException(404, "需求不存在")
     actor = await _actor_user(session, client)
-    if not _can_assign_review_recipient(task, actor):
+    if actor is None or not _can_assign_review_recipient(task, actor):
         raise HTTPException(403, "只有需求创建人或管理员可以指定验收人")
     if task.status != "doing" or (await svc.task_to_api_live(session, task)).get("requirementStage") != "delivering":
         raise HTTPException(409, "只能在提交验收前更改验收人")

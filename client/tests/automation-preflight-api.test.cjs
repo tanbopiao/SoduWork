@@ -5,23 +5,162 @@ const source = fs.readFileSync(path.join(__dirname, '../api.js'), 'utf8');
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 const tick = () => new Promise(r => setImmediate(r));
 const copy = v => JSON.parse(JSON.stringify(v));
-function harness() {
-  const values = new Map([['soduwork_work_hub_url', 'http://hub-a:8989']]);
+function harness(shared = {}) {
+  const values = shared.values || new Map([['soduwork_work_hub_url', 'http://hub-a:8989']]);
   const h = { user: 'alice', calls: [], native: [],
     result: { state: 'waiting', executionReady: true, deviceDependencies: { ownerClientId: 'device-1', plugin: { key: 'method', versionPolicy: 'latest' } } } };
   h.bridge = { deviceAuthBootstrap: async () => ({ ok: true, stored: true, clientId: 'device-1',
     user: { id: h.user }, session: 'test-session-' + h.user, expiresIn: 1800 }),
     automationPreflight: async payload => { h.native.push(payload); return { ...payload.server, state: 'ready' }; } };
-  const window = { __SODUWORK_TEST_HUB_CONFIG__: { allowSwitch: true }, soduWorkAPI: h.bridge, dispatchEvent() {} };
+  const window = { __SODUWORK_TEST_HUB_CONFIG__: { allowSwitch: true }, soduWorkAPI: h.bridge, dispatchEvent() {},
+    crypto: require('node:crypto').webcrypto, navigator: { locks: shared.locks } };
   const context = { window, User: { id: 'device-1', name: 'Test' }, navigator: { platform: 'test' },
     localStorage: { getItem: k => values.get(k) ?? null, setItem: (k, v) => values.set(k, String(v)), removeItem: k => values.delete(k) },
-    fetch: async (url, options) => { h.calls.push({ url, options }); return new Response(JSON.stringify(await h.result), { status: h.status || 200 }); },
+    fetch: async (url, options) => { h.calls.push({ url, options });
+      if (shared.fetch) return shared.fetch(url, options);
+      return new Response(JSON.stringify(await h.result), { status: h.status || 200 }); },
     URL, URLSearchParams, FormData, Response, AbortController, CustomEvent: class {}, console: { log() {}, error() {} },
     setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0 };
   vm.runInNewContext(source, context, { filename: 'api.js' });
   h.api = window.SoduWorkAPI; h.login = () => h.api.registerClient();
   return h;
 }
+function manualHub() {
+  const values = new Map(), held = new Set(), runs = new Map(), posts = [];
+  const shared = { values, posts, runs,
+    locks: { async request(key, _options, action) {
+      if (held.has(key)) return action(null);
+      held.add(key);
+      try { return await action({ name: key }); } finally { held.delete(key); }
+    } },
+    async fetch(url, options) {
+      const submissionId = new URL(url).pathname.split('/').pop();
+      const json = (data, status = 200) => new Response(JSON.stringify(data), { status });
+      if (options.method !== 'POST') {
+        if (shared.readError) return json({ detail: 'Read denied' }, shared.readError);
+        return json({ supported: true, submissionId, submissionState: 'absent', ...runs.get(submissionId) });
+      }
+      const body = JSON.parse(options.body);
+      posts.push({ url, body });
+      if (shared.pause) await shared.pause;
+      if (shared.writeError) return json({ detail: shared.detail || 'Rejected' }, shared.writeError);
+      const accepted = { ok: true, submissionId, submissionState: 'accepted', scheduleRunId: 'run-' + posts.length };
+      if (!shared.dropBefore) runs.set(submissionId, accepted);
+      if (shared.drop || shared.dropBefore) throw TypeError('Failed to fetch');
+      return json(shared.reply || accepted);
+    } };
+  return shared;
+}
+
+test('lost manual receipt is recovered read-only after reload; a subsequent new run is independent', async () => {
+  const hub = manualHub(), desktop = harness(hub);
+  await desktop.login(); hub.drop = true;
+  await assert.rejects(desktop.api.submitManualSchedule('s/1', ''), error => error.manualOutcome === 'unconfirmed');
+  const id = desktop.api.manualScheduleSubmission('s/1').submissionId;
+  const next = harness(hub); await next.login();
+  const wakes = []; next.bridge.automationConversationsWake = arg => wakes.push(arg);
+  assert.equal(next.api.manualScheduleSubmission('s/1').submissionId, id);
+  const recovered = await next.api.submitManualSchedule('s/1', id);
+  assert.equal(recovered.scheduleRunId, 'run-1'); assert.equal(recovered.replayed, true);
+  assert.equal(recovered.conversationInput, null); assert.equal(wakes.length, 0);
+  assert.equal(hub.posts.length, 1); assert.equal(next.api.manualScheduleSubmission('s/1'), null);
+  hub.drop = false;
+  assert.equal((await next.api.submitManualSchedule('s/1', '')).scheduleRunId, 'run-2');
+  assert.notEqual(hub.posts[1].body.submissionId, id);
+});
+
+test('pending admission and stale windows cannot start new work; an absent receipt reuses its key', async () => {
+  const hub = manualHub(), a = harness(hub), b = harness(hub);
+  await a.login(); await b.login();
+  const gate = deferred(); hub.pause = gate.promise; hub.dropBefore = true;
+  const first = a.api.submitManualSchedule('s', '');
+  await tick();
+  const id = b.api.manualScheduleSubmission('s').submissionId;
+  await assert.rejects(b.api.submitManualSchedule('s', ''), error => error.manualOutcome === 'blocked');
+  gate.resolve(); await assert.rejects(first); hub.dropBefore = false;
+  hub.runs.set(id, { ok: true, submissionState: 'pending', scheduleRunId: 'admitted' });
+  assert.equal((await b.api.submitManualSchedule('s', id)).submissionState, 'pending');
+  await assert.rejects(b.api.submitManualSchedule('s', ''), error => error.manualOutcome === 'blocked');
+  assert.equal(hub.posts.length, 1);
+  hub.readError = 403;
+  await assert.rejects(b.api.submitManualSchedule('s', id), error => error.manualOutcome === 'unconfirmed');
+  assert.equal(b.api.manualScheduleSubmission('s').submissionId, id);
+  hub.readError = 0; hub.runs.delete(id);
+  await assert.rejects(b.api.submitManualSchedule('s', id), error => error.manualOutcome === 'unconfirmed');
+  assert.equal(hub.posts.length, 1, 'a missing previously confirmed durable id cannot authorize a new dispatch');
+  hub.dropBefore = true;
+  await assert.rejects(b.api.submitManualSchedule('other', ''));
+  const other = b.api.manualScheduleSubmission('other').submissionId;
+  hub.dropBefore = false;
+  await b.api.submitManualSchedule('other', other);
+  assert.deepEqual(hub.posts.map(call => call.body.submissionId), [id, other, other]);
+});
+
+test('legacy Hub never replays an uncertain write, including after a Hub upgrade', async () => {
+  const hub = manualHub(), h = harness(hub); await h.login();
+  hub.readError = 404; hub.drop = true;
+  await assert.rejects(h.api.submitManualSchedule('s', ''));
+  const id = h.api.manualScheduleSubmission('s').submissionId;
+  assert.equal(hub.posts.length, 1); assert.match(hub.posts[0].url, /\/schedules\/s\/run$/);
+  assert.equal(hub.posts[0].body.submissionId, undefined);
+  hub.readError = 0; hub.drop = false;
+  assert.equal((await h.api.submitManualSchedule('s', id)).legacyUnconfirmed, true);
+  assert.equal(hub.posts.length, 1);
+  await h.api.allowNewManualSubmission('s', id); assert.equal(hub.posts.length, 1);
+  await h.api.submitManualSchedule('s', ''); assert.equal(hub.posts.length, 2);
+});
+
+test('explicit independent intent retains a confirmed pending run for read-only inspection across reload', async () => {
+  const hub = manualHub(), h = harness(hub); await h.login(); hub.drop = true;
+  await assert.rejects(h.api.submitManualSchedule('s', ''));
+  const id = h.api.manualScheduleSubmission('s').submissionId;
+  await h.api.allowNewManualSubmission('s', id);
+  assert.equal(h.api.manualScheduleSubmission('s').submissionId, id, 'unconfirmed submission has no durable run ID yet');
+  hub.runs.set(id, { ok: true, submissionState: 'pending', scheduleRunId: 'original' });
+  await h.api.submitManualSchedule('s', id);
+  await h.api.allowNewManualSubmission('s', 'obsolete');
+  assert.equal(h.api.manualScheduleSubmission('s').runId, 'original');
+  await h.api.allowNewManualSubmission('s', id);
+  assert.equal(hub.posts.length, 1, 'confirmation must not execute');
+  const reopened = harness(hub); await reopened.login();
+  assert.equal(reopened.api.reviewedManualScheduleSubmissions('s')[0].runId, 'original');
+  assert.equal((await reopened.api.readReviewedManualSubmission('s', id)).submissionState, 'pending');
+  assert.equal(hub.posts.length, 1);
+  hub.drop = false; await reopened.api.submitManualSchedule('s', '');
+  assert.notEqual(hub.posts[1].body.submissionId, id);
+});
+
+test('malformed receipts, post-handoff 502, definite refusals and auth expiry retain distinct outcomes', async () => {
+  for (const reply of [{}, { ok: false }, { ok: true, scheduleRunId: 'missing-key' }]) {
+    const hub = manualHub(), h = harness(hub); await h.login(); hub.reply = reply;
+    const wakes = []; h.bridge.automationConversationsWake = arg => wakes.push(arg);
+    await assert.rejects(h.api.submitManualSchedule('s', ''), error => error.manualOutcome === 'unconfirmed');
+    assert.ok(h.api.manualScheduleSubmission('s')); assert.equal(wakes.length, 0);
+  }
+  for (const status of [401, 405, 502]) {
+    const hub = manualHub(), h = harness(hub); await h.login();
+    hub.writeError = status; hub.detail = status === 502 ? '没派出去：result lost after handoff' : 'Request rejected';
+    await assert.rejects(h.api.submitManualSchedule('s', ''), e => e.manualOutcome === (status === 502 ? 'unconfirmed' : 'rejected'));
+    assert.equal(hub.posts.length, 1);
+    assert.equal(!!h.api.manualScheduleSubmission('s'), status === 502);
+  }
+  const hub = manualHub(), h = harness(hub); await h.login(); hub.readError = 405;
+  await assert.rejects(h.api.submitManualSchedule('s', ''), e => e.manualOutcome === 'rejected' && e.detail === 'Read denied');
+  assert.equal(hub.posts.length, 0);
+});
+
+test('pending manual submissions stay with their original account and unreadable storage prevents dispatch', async () => {
+  const hub = manualHub(), h = harness(hub); await h.login(); hub.drop = true;
+  await assert.rejects(h.api.submitManualSchedule('s', ''));
+  const id = h.api.manualScheduleSubmission('s').submissionId;
+  h.user = 'bob'; await h.login();
+  assert.equal(h.api.manualScheduleSubmission('s'), null);
+  await assert.rejects(h.api.submitManualSchedule('s', id), e => e.manualOutcome === 'blocked');
+  h.user = 'alice'; await h.login(); assert.equal(h.api.manualScheduleSubmission('s').submissionId, id);
+  hub.values.set = () => { throw Error('disk unavailable'); };
+  await assert.rejects(h.api.submitManualSchedule('other', ''), e => e.manualOutcome === 'blocked');
+  assert.equal(hub.posts.length, 1);
+});
 test('preflight merges native checks only after authenticated Hub runtime policy response', async () => {
   const h = harness(); await h.login();
   const result = await h.api.preflightSchedule({ personalPluginKey: 'method' }, { force: true });

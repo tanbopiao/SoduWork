@@ -244,7 +244,6 @@
     '正在整理需求说明': 'Preparing the requirement details', '正在准备需求信息': 'Preparing requirement information',
     '需求暂时无法打开': 'The requirement form could not open', '内容已保留，请重试': 'Your content was kept. Try again.',
     '没有建立会话，内容已保留': 'Could not create a chat; your content was kept', '工作表单没有打开': 'The work form did not open',
-    '继续对话': 'Continue chat',
     'Codex 默认': 'Codex default', '使用企业模型目录中的默认模型': 'Use the default model from the enterprise catalog', '自己的额度': 'Personal quota', '公司网关': 'Company gateway', '生成图片': 'Generate images',
     'OpenAI 兼容（通用）': 'OpenAI compatible (general)', 'OpenAI 兼容（个人）': 'OpenAI compatible (personal)',
     '请切换到推理模型后使用': 'Switch to a reasoning model to use this', '当前模型不支持关闭思考': 'This model requires reasoning', '只对本次新建的会话生效': 'Applies only to this new chat',

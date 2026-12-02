@@ -10,6 +10,7 @@ test('Runner approval waits without settling; routes exact request and keeps pol
  const request={requestId:'real-request-id',policyRevision:1,action:'command.execute',arguments:{command:'echo fixture'}};
  const calls=[];let approved=false;
  const adapter=createRunnerRuntimeAdapter({runnerRuntime:{async rpc(op,payload){calls.push({op,payload});
+  if(op==='runtime.detect' && calls.length===1)return{ok:false,code:'RUNNER_RPC_BUSY',retryable:true,uncertain:false};
   if(op==='runtime.detect')return{ok:true,data:{accessControl:{schema:policy.SCHEMA,supported:true,modes:['standard','full','readonly']}}};
   if(op==='job.dispatch')return{ok:true,data:{ref}};
   if(op==='job.session')return{ok:true,data:{status:approved?'done':'waiting-permission',accessPolicy,pendingPermissions:approved?[]:[request],items:[]}};

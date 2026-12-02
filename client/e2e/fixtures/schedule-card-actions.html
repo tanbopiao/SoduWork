@@ -17,6 +17,7 @@ addEventListener('error',e=>errors.push(e.message));addEventListener('unhandledr
 window.esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function expandForOverlay(){}function shrinkFromOverlay(){}function makeDraggable(){}
 function petSay(s){window.notice=s;}
+window.WorkspaceHost={open:(_page,options)=>{calls.openedChat=options.chatId;return true;}};
 const titles=['梳理 GitHub 热门项目，整理企业降本增效的产品思路','每日浏览 Agent 领域投资新闻','水泥原料及产品价格盘点','示例企业产业链每日分析'];
 window.rows=titles.map((title,i)=>({id:'schedule-'+i,title,note:'整理最新动态、重点变化和需要关注的事项，形成一份简洁的工作简报。',enabled:i===2,every:'daily',atHour:[12,10,9,14][i],atMinute:0,assigneeId:'pi',flow:false,repoId:'',nextRunLocal:'明天 09:00',lastError:i===1?'上一次请求失败':'',lastRunAt:i===2?'2026-09-08T01:00:00Z':''}));
 window.SoduWorkAPI={
@@ -24,7 +25,7 @@ window.SoduWorkAPI={
  listScheduleTemplates:async()=>titles.map((name,i)=>({id:'fixture-template-'+i,name,title:name,
    note:'隔离的管理端模板说明',every:'daily',atHour:9,atMinute:0})),
  pluginCatalog:async()=>({items:[]}),myModels:async()=>({usable:[]}),
- runSchedule:sid=>{calls.runs.push(sid);return new Promise((resolve,reject)=>{window.releaseRun=resolve;window.rejectRun=reject;});},
+ submitManualSchedule:sid=>{calls.runs.push(sid);return new Promise((resolve,reject)=>{window.releaseRun=resolve;window.rejectRun=reject;});},
  listScheduleRuns:async sid=>{calls.history.push(sid);return[];},
  deleteSchedule:async sid=>{calls.deleted.push(sid);rows=rows.filter(s=>s.id!==sid);},
 };

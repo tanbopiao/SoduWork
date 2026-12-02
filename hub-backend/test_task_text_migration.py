@@ -86,15 +86,21 @@ class TaskTextMigrationTests(unittest.TestCase):
             from alembic import command
             from sqlalchemy import create_engine, text
             from app import db, models
+            from app import automation_models as am
             from app.config import get_settings
             from app.schema_migrations import _config, _head_revision
 
             command.upgrade(_config(), "0090_requirement_creator")
             engine = create_engine(get_settings().database_url.replace("+aiosqlite", ""))
             title, source = "T" * 201, "S" * 121
+            workflow = text("SELECT task_id,state,updated_at FROM automation_workflow_run WHERE id='legacy-flow'")
             with engine.begin() as connection:
                 connection.execute(models.Task.__table__.insert().values(
                     id="legacy", title=title, source=source))
+                connection.execute(am.WorkflowRun.__table__.insert().values(
+                    id="legacy-flow", task_id="legacy", plugin_id="fixture",
+                    plugin_version_id="v1", state="waiting_human"))
+                old_workflow = connection.execute(workflow).one()
                 connection.execute(text("DROP TABLE alembic_version"))
             async def adopt():
                 try:
@@ -105,6 +111,10 @@ class TaskTextMigrationTests(unittest.TestCase):
             asyncio.run(adopt())
             with engine.connect() as connection:
                 assert connection.execute(text("SELECT title,source FROM task WHERE id='legacy'")).one() == (title, source)
+                assert connection.execute(workflow).one() == old_workflow
+                assert connection.execute(text(
+                    "SELECT last_polled_at FROM automation_workflow_run WHERE id='legacy-flow'"
+                )).one() == (None,)
                 assert connection.scalar(text("SELECT version_num FROM alembic_version")) == _head_revision()
             engine.dispose()
             # Adoption and versioned upgrades must agree with ORM metadata.

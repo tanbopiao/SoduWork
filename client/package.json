@@ -44,7 +44,7 @@
   "license": "MIT",
   "desktopName": "soduwork.desktop",
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "1.4.0",
+    "@earendil-works/pi-coding-agent": "1.7.0",
     "openai": "7.19.0",
     "ssh2": "1.17.0",
     "undici": "7.30.1"
@@ -316,8 +316,10 @@
   },
   "overrides": {
     "undici": "7.30.1",
-    "@earendil-works/pi-coding-agent@1.4.0": {
-      "undici": "8.12.2"
+    "cross-spawn": "7.1.2",
+    "@earendil-works/pi-coding-agent@1.7.0": {
+      "undici": "8.12.4",
+      "minimatch": "11.0.10"
     },
     "node-gyp": {
       "undici": "6.29.1"

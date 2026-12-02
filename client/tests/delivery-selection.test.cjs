@@ -180,6 +180,56 @@ test('website verification captures cannot enter a bundle through primary or sup
     'a conflicting runtime dependency must not produce a broken website silently');
 });
 
+test('a request to see the result keeps preview links out of cards, requirements and bundles', async t => {
+  const f = fixture(t);
+  f.write('index.html', '<title>Garden</title><img src="garden.png">');
+  f.write('garden.png', 'page asset'); f.write('desktop.png', 'preview');
+  f.state.tools = [{ name: 'browser_screenshot', state: 'done', args: { filename: 'desktop.png' } }];
+  for (const [request, answer] of [
+    ['生成一个网页并展示效果截图', '[效果截图](desktop.png)'],
+    ['Create a website and show me a screenshot', '![Page screenshot](desktop.png)'],
+    ['Export the website and show me a screenshot', '![Page screenshot](desktop.png)'],
+    ['Do not export a screenshot as PNG and show it in the conversation', '![Page screenshot](desktop.png)'],
+    ['Do not export the website and include a screenshot', '![Page screenshot](desktop.png)'],
+    ['Do not show the screenshot and export the screenshot', '![Page screenshot](desktop.png)'],
+    ['Show a screenshot and export the website as PNG', '![Page screenshot](desktop.png)'],
+    ['Show a screenshot and a report in the conversation and export it as PNG', '![Page screenshot](desktop.png)'],
+    ['不要同时导出截图和预览', '[效果截图](desktop.png)'],
+  ]) {
+    f.messages(request, answer);
+    const snap = runtime.snapshot(f.handle);
+    assert.deepEqual(names(snap), ['index.html']);
+    assert.equal(snap.items.find(item => item.relative === 'desktop.png').processEvidence, true);
+  }
+  f.manifest({deliverables:[{path:'index.html',files:['desktop.png','garden.png']}, {path:'desktop.png'}]});
+  assert.deepEqual(names(runtime.snapshot(f.handle)), ['index.html']);
+  const captured = await taskDelivery.capture(f.handle, 'completed');
+  assert.deepEqual(captured.files.map(file => file.name), ['garden.png', 'index.html']);
+});
+
+test('explicit screenshot export remains a delivery when the answer also previews it', async t => {
+  const f = fixture(t);
+  f.write('final-hero.png', 'requested screenshot');
+  f.manifest({deliverables:[{path:'final-hero.png'}]});
+  f.state.tools = [{name:'browser_screenshot',state:'done',args:{filename:'final-hero.png'}}];
+  for (const [request, answer] of [
+    ['Export a screenshot as PNG and show it in the conversation', '![截图预览](final-hero.png)'],
+    ['Preview the page and export a screenshot as PNG', '![截图预览](final-hero.png)'],
+    ['Show a screenshot in the conversation and export it as PNG', '![截图预览](final-hero.png)'],
+    ['请把截图导出为 PNG 并在对话中展示', '![截图预览](final-hero.png)'],
+    ['请在对话中展示截图并将截图导出为 PNG', '![截图预览](final-hero.png)'],
+    ['展示网页并将截图一并交付', '![截图预览](final-hero.png)'],
+    ['Export the screenshot and do not show it', '[截图](final-hero.png)'],
+    ['Export the screenshot and do not preview the screenshot', '[截图](final-hero.png)'],
+  ]) {
+    f.messages(request, answer);
+    const snapshot = runtime.snapshot(f.handle);
+    assert.deepEqual(names(snapshot), ['final-hero.png'], request);
+    assert.notEqual(snapshot.items.find(item => item.relative === 'final-hero.png').processEvidence, true, request);
+    assert.deepEqual((await taskDelivery.capture(f.handle, 'completed')).files.map(item => item.name), ['final-hero.png'], request);
+  }
+});
+
 test('requested screenshots, explicit replacements, and summary-only work retain their contracts', async t => {
   const f = fixture(t);
   f.write('final-hero.png','requested image');

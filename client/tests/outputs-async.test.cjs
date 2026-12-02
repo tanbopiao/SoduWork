@@ -67,16 +67,21 @@ test('completed content changes retain an indexed edit despite timestamp precisi
   const changes = journal.compare(before, await journal.snapshot(cwd), { turnId: 'completed' });
   const scanned = await outputs.scanAsync(cwd, turn - 1000, turn);
   assert.ok(scanned.files.every(file => !file.changedInTurn));
-  const marked = outputs.withJournal(scanned, changes);
+  const marked = await outputs.scanAsync(cwd, turn - 1000, turn, changes);
   assert.deepEqual(marked.files.filter(file => file.changedInTurn).map(file => file.name), ['report.md']);
   assert.equal(marked.delivery.items.find(file => file.name === 'report.md').changedInTurn, true);
   assert.ok(scanned.files.every(file => !file.changedInTurn), 'Keep the original scan immutable');
-  assert.ok(outputs.withJournal(scanned, {...changes, truncated:true}).files.every(file => !file.changedInTurn),
+  const truncated = await outputs.scanAsync(cwd, turn - 1000, turn, {...changes, truncated:true});
+  assert.ok(truncated.files.every(file => !file.changedInTurn),
     'an incomplete before inventory must not promote historical files as new');
   for (const change of [{ size: 999 }, { mtimeMs: turn + 99 }, { path: '../outside.md' }, { exists: false }]) {
     const stale = structuredClone(changes); Object.assign(stale.files[0].after, change);
-    assert.ok(outputs.withJournal(scanned, stale).files.every(file => !file.changedInTurn));
+    const current = await outputs.scanAsync(cwd, turn - 1000, turn, stale);
+    assert.ok(current.files.every(file => !file.changedInTurn));
   }
+  write('report.md', turn - 2, 'forged');
+  const replaced = await outputs.scanAsync(cwd, turn - 1000, turn, changes);
+  assert.ok(replaced.files.some(file => file.name === 'report.md' && !file.changedInTurn));
 });
 
 test('inventory compares file and conversation boundaries at the same millisecond precision', async t => {

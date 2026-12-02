@@ -86,7 +86,7 @@ async send(text, turnAttachments, sendOptions) {
           return (deliveryResult = result);
         } finally {
           runControl.finishTurn(ctx.run);
-          await ctx.finishTurnJournal();
+          await ctx.finishTurnJournal(deliveryResult);
           const capture = ctx._captureDirectDelivery(turn, deliveryResult);
           if (capture) await capture;
           ctx.directModelController = null; ctx.inFlight = false;
@@ -615,7 +615,7 @@ async send(text, turnAttachments, sendOptions) {
           connectors?.cleanup();
           if (pluginGrant && typeof pluginGrant.cleanup === 'function') pluginGrant.cleanup();
           ctx.turnReadScope = undefined;
-          await ctx.finishTurnJournal();
+          await ctx.finishTurnJournal(deliveryResult);
           const capture = ctx._captureDirectDelivery(turn, deliveryResult);
           if (capture) await capture;
           ctx.inFlight = false;

@@ -136,7 +136,8 @@ function create({ app, identityOf, sessionOf, fetch = fetchWithDeviceAuthRetry,
       { redirect: 'error', signal: AbortSignal.timeout(30000) });
     const data = await response.json().catch(() => null);
     if (!response.ok) throw Error('交付物暂时不可用（HTTP ' + response.status + '）');
-    return Array.isArray(data) ? data : [];
+    if (!Array.isArray(data)) throw Error('交付回执格式无效');
+    return data;
   }
 
   async function downloadOne(identity, row, target, assertCurrent, checkPath) {

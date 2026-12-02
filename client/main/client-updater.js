@@ -257,7 +257,7 @@ async function _waitForSafeInstall() {
     await runtime.wait(retry);
   }
 }
-async function _download(manifest, attemptId) {
+async function _download(manifest, attemptId, resume = true) {
   const root = _root(runtime.app);
   await fsp.mkdir(root, { recursive: true });
   const target = contract.safeInstallerPath(root, manifest.artifact.name);
@@ -265,11 +265,13 @@ async function _download(manifest, attemptId) {
   const expected = Number(manifest.artifact.size);
   const hash = crypto.createHash('sha256');
   let received = 0, lastReport = 0, lastProgress = -1;
-  try {
-    const stat = await fsp.stat(partial);
-    if (stat.size > 0 && stat.size < expected) received = stat.size;
-    else await fsp.rm(partial, { force: true });
-  } catch (_) { /* no partial download */ }
+  if (resume) {
+    try {
+      const stat = await fsp.stat(partial);
+      if (stat.size > 0 && stat.size < expected) received = stat.size;
+      else await fsp.rm(partial, { force: true });
+    } catch (_) { /* no partial download */ }
+  }
   if (received) {
     await pipeline(fs.createReadStream(partial), new Transform({
       transform(chunk, _encoding, callback) { hash.update(chunk); callback(); },
@@ -284,8 +286,7 @@ async function _download(manifest, attemptId) {
   if (received && res.status !== 206) {
     try { await res.body.cancel(); } catch (_) { /* restart from zero */ }
     await fsp.rm(partial, { force: true });
-    received = 0;
-    return _download(manifest, attemptId);
+    return _download(manifest, attemptId, false);
   }
   if (!res.ok || !res.body) throw new Error('安装包下载失败 HTTP ' + res.status);
   let stallTimer = null, totalTimer = null;

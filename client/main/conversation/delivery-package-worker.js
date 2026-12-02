@@ -5,7 +5,7 @@ const { Worker, isMainThread, parentPort, workerData } = require('node:worker_th
 const active = new Set();
 if (!isMainThread && workerData?.kind === 'soduwork-delivery-package') {
   const session = { cwd: workerData.cwd, sessionId: workerData.sessionId,
-    snapshot: () => workerData.snapshot, outputSnapshot: () => workerData.files,
+    snapshot: () => workerData.snapshot,
     inFlight: () => workerData.inFlight, taskTitle: workerData.taskTitle,
     sessionTitle: workerData.sessionTitle };
   require('./delivery-package').prepare(session, workerData.ids, {
@@ -47,8 +47,7 @@ async function capture(session, ids, options = {}) {
       snapshot: { status: session.snapshot?.()?.status }, inFlight: Boolean(session.inFlight?.()),
       taskTitle: String(session.taskTitle || ''),
       sessionTitle: String(session.historyRow?.()?.title || ''),
-      files: { ...indexed.got, files: indexed.items, delivery: { ...indexed.delivery, items: indexed.items } },
-      options: { completedTurn: Boolean(options.completedTurn), turnSince: options.turnSince || 0 } } });
+      options: { snapshot: indexed, completedTurn: Boolean(options.completedTurn), turnSince: options.turnSince || 0 } } });
     active.add(worker);
     timer = setTimeout(() => finish(Error('成果整理较慢，文件已保留，可稍后重试保存')), options.completedTurn ? 2000 : 120000);
     worker.on('message', message => {

@@ -90,6 +90,23 @@ jobs:
             find "$RUNNER_TEMP/soduwork-cross-volume" -type f \( -name '*.launcher-*.log' -o -name startup.log -o -name desktop.log \) -print -exec tail -200 {} \; 2>/dev/null || true
           fi
 
+  javascript-quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: tools/js-quality
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - run: npm run lint
+
   frontend:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -249,6 +266,10 @@ jobs:
       - name: Report Hub type errors
         continue-on-error: true
         run: python -m mypy app
+        working-directory: hub-backend
+      - name: Check for new Hub type errors
+        if: github.event_name == 'pull_request'
+        run: python -m scripts.check_changed_types HEAD^1
         working-directory: hub-backend
       - run: python quality_gate.py --profile release --scope backend
         working-directory: hub-backend

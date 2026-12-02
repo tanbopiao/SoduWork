@@ -25,6 +25,24 @@ class DeliveryParser(MultiPartParser):
         super().__init__(headers, stream, max_files=MAX_DELIVERY_FILES)
         self.file_limit = get_settings().attach_max_mb * 1024 * 1024
         self.batch_bytes = 0
+        self.complete = False
+
+    def on_end(self):
+        super().on_end()
+        self.complete = True
+
+    async def parse(self):
+        try:
+            form = await super().parse()
+            # EOF alone does not finalize python-multipart's last part. Never
+            # bind a partial form with missing delivery metadata to defaults.
+            if not self.complete:
+                raise MultiPartException("交付上传数据不完整，请重新上传")
+            return form
+        except BaseException:
+            for file in self._files_to_close_on_error:
+                file.close()
+            raise
 
     def on_part_begin(self):
         super().on_part_begin()

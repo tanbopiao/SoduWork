@@ -583,6 +583,18 @@ class Domain(Base):
 # WorkflowRun and NodeRun retain runtime state; legacy definition tables are no longer read or written.
 
 
+class McpTaskCreateReceipt(Base):
+    """One MCP create operation, retained independently of task deletion."""
+    __tablename__ = "mcp_task_create_receipt"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    request_digest: Mapped[str] = mapped_column(String(64))
+    task_id: Mapped[str] = mapped_column(String(36))
+    direct_started: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    result: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    legacy_until: Mapped[int | None] = mapped_column(BigInteger)
+
+
 class TaskEvent(Base):
     """Task lifecycle audit event, including creation, advancement, rejection, and reassignment."""
     __tablename__ = "task_event"
@@ -718,7 +730,8 @@ class AiScheduleRun(Base):
         Index("uq_ai_schedule_run_idempotency_key", "idempotency_key", unique=True),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
-    # One stable identity per timer/retry occurrence. Manual clicks get a fresh identity.
+    # Timer/retry occurrences and identified manual submissions have stable keys.
+    # Legacy manual callers without a submission identity get an independent key.
     # The unique index is the final cross-process guard after a lease expires or a Hub crashes.
     idempotency_key: Mapped[str] = mapped_column(
         String(180), default=lambda: "manual:" + _uuid())

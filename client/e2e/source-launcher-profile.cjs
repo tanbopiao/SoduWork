@@ -206,11 +206,11 @@ if (typeof electron !== 'string') {
       } catch (error) { cleanupErrors.push(String(error.stack || error)); }
       report.cleanup = { ok: cleanupErrors.length === 0, errors: cleanupErrors };
       report.ok = !failure && report.cleanup.ok;
-      try {
-        fs.writeFileSync(path.join(output, 'source-launcher-profile.json'), JSON.stringify(report, null, 2));
-      } catch (error) {
-        throw failure ? new AggregateError([failure, error], 'Bootstrap verification failed and its report could not be written') : error;
-      }
+    }
+    try {
+      fs.writeFileSync(path.join(output, 'source-launcher-profile.json'), JSON.stringify(report, null, 2));
+    } catch (error) {
+      throw failure ? new AggregateError([failure, error], 'Bootstrap verification failed and its report could not be written') : error;
     }
     console.log(JSON.stringify(report));
     if (failure) throw failure;

@@ -102,4 +102,21 @@ function toolPaths(cwd, tools = []) {
   return paths;
 }
 
-module.exports = { collect, toolPaths };
+function replyPreviewPaths(cwd, answer) {
+  const previews = new Set();
+  if (!cwd || !answer || answer.length > 256 * 1024) return previews;
+  const markdown = require('../../core/markdown');
+  markdown.walkTokens(markdown.lexer(answer), token => {
+    if (!['image', 'link'].includes(token.type) || !token.href || /^(?:[a-z][a-z0-9+.-]*:|\/{2}|#)/i.test(token.href) ||
+        !/截图|screen[ -]?(?:shot|capture)/i.test(token.text || '')) return;
+    try {
+      const target = path.resolve(cwd, decodeURIComponent(token.href));
+      const relative = path.relative(cwd, target);
+      if (relative && !relative.startsWith('..') && !path.isAbsolute(relative) && /\.(?:png|jpe?g|webp|gif)$/i.test(target))
+        previews.add(process.platform === 'win32' ? target.toLowerCase() : target);
+    } catch (_) { /* Invalid URL encoding is not a file reference. */ }
+  });
+  return previews;
+}
+
+module.exports = { collect, toolPaths, replyPreviewPaths };

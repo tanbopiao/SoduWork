@@ -80,6 +80,24 @@ class DraftTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(HTTPException) as result:await drafts.complete(self.session,self.client,{})
             self.assertNotIn("secret",result.exception.detail)
 
+    async def test_done_marker_in_model_content_survives_draft_rendering(self):
+        content = json.dumps({"work": "Review markers", "progress": "Status [DONE] remains visible", "next": ""})
+        split = content.index("[DONE]")
+        for parts in ([content], [content[:split], "[DONE]", content[split + 6:]]):
+            with self.subTest(parts=len(parts)):
+                body = "".join(
+                    "data: " + json.dumps({"choices": [{"delta": {"content": part}}]}) + "\n\n"
+                    for part in parts
+                ) + "data:  [DONE] \t\n\n"
+                response = FakeResponse(body.encode("utf-8"))
+                conf = {"kind": "openai-compat", "model": "configured-model"}
+                with patch.object(drafts.model_catalog, "resolve", AsyncMock(return_value=conf)), \
+                     patch.object(model_transport, "open_response", AsyncMock(return_value=response)):
+                    result = await drafts.draft(self.session, self.client, {**self.body, "locale": "en-US"})
+                self.assertEqual(result["source"], "model")
+                self.assertIn("Progress: Status [DONE] remains visible", result["text"])
+                self.assertTrue(response.closed)
+
 
 def _raw(**fields):
     return json.dumps(fields, ensure_ascii=False)

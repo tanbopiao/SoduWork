@@ -5,6 +5,8 @@ from io import StringIO
 from pathlib import PurePosixPath
 from zipfile import BadZipFile, ZipFile
 
+XLSX_CELL_CHARACTER_LIMIT = 32_767
+
 FORMATS = {
     'note': ('.md', 'text/markdown; charset=utf-8'),
     # Documents created in the library are deliberately plain text.  The
@@ -52,19 +54,26 @@ def _bounded_package(data):
         raise ValueError('此文件只支持预览和下载') from exc
 
 
+def _csv_rows(content: str, *, delimiter: str, strict: bool):
+    reader = csv.reader(StringIO(content, newline=''), delimiter=delimiter, strict=strict)
+    try:
+        for row_index, row in enumerate(reader):
+            if row_index >= 5000 or len(row) > 100:
+                raise ValueError('电子表格最多支持 5000 行和 100 列')
+            yield row
+    except csv.Error as exc:
+        raise ValueError(f'无法解析 CSV，请检查双引号是否配对，且每个单元格不超过 {csv.field_size_limit()} 个字符') from exc
+
+
 def export(kind: str, title: str, content: str, text_format: str | None = None):
     if kind == 'csv':
         # The library editor uses a tab-delimited representation for CSV
         # files.  Parse that representation as TSV instead of splitting on
         # literal tabs and line breaks so quoted cell content survives a
         # read/edit/save round trip.
-        reader = csv.reader(StringIO(content, newline=''), delimiter='\t', strict=True)
         out = StringIO(newline='')
         writer = csv.writer(out)
-        for row_index, row in enumerate(reader):
-            if row_index >= 5000 or len(row) > 100:
-                raise ValueError('电子表格最多支持 5000 行和 100 列')
-            writer.writerow(row)
+        writer.writerows(_csv_rows(content, delimiter='\t', strict=True))
         return out.getvalue().encode('utf-8'), '.csv', 'text/csv; charset=utf-8'
     suffix, mime = FORMATS[kind]
     out = BytesIO()
@@ -94,7 +103,10 @@ def export(kind: str, title: str, content: str, text_format: str | None = None):
             if len(cells) > 100:
                 raise ValueError('电子表格最多支持 100 列')
             for column, value in enumerate(cells, 1):
-                cell = sheet.cell(row_index, column, value)
+                cell = sheet.cell(row_index, column)
+                if len(value) > XLSX_CELL_CHARACTER_LIMIT:
+                    raise ValueError(f'单元格 {cell.coordinate} 最多支持 {XLSX_CELL_CHARACTER_LIMIT} 个字符')
+                cell.value = value
                 cell.data_type = 's'
         book.save(out)
     elif kind == 'presentation':
@@ -117,13 +129,9 @@ def read(kind: str, data: bytes) -> str:
         return data.decode('utf-8')
     if kind == 'csv':
         source = data.decode('utf-8-sig')
-        reader = csv.reader(StringIO(source, newline=''))
         out = StringIO(newline='')
         writer = csv.writer(out, delimiter='\t', lineterminator='\n')
-        for row_index, row in enumerate(reader):
-            if row_index >= 5000 or len(row) > 100:
-                raise ValueError('电子表格最多支持 5000 行和 100 列')
-            writer.writerow(row)
+        writer.writerows(_csv_rows(source, delimiter=',', strict=False))
         result = out.getvalue()
         # csv.writer terminates every logical row. The editor representation
         # historically omitted the final record terminator, so remove only

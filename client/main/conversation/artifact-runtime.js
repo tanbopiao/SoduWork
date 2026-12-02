@@ -99,6 +99,34 @@ async function snapshotAsync(session) {
   return sessionSnapshot(session, scanned, recovered, merged);
 }
 
+function verifiedImages(scanned, receipt, evidence) {
+  const verified = new Set();
+  if (!receipt || receipt.manifest.presentation === 'summary') return verified;
+  const declared = new Set();
+  for (const spec of receipt.manifest.deliverables) {
+    const name = spec?.path || spec?.entry;
+    if (typeof name === 'string' && spec.primary !== false && spec.role !== 'supporting' && !selection.processRoles.has(spec.role))
+      declared.add(name.replace(/\\/g, '/'));
+  }
+  const changed = new Map(scanned.fileChanges.files.filter(row =>
+    ['created', 'modified', 'renamed'].includes(row.action) && row.after?.exists && row.after.path === row.path &&
+    /^[a-f0-9]{64}$/.test(row.after.hash || '')).map(row => [row.path, row.after]));
+  const metadata = require('./metadata-snapshot.cjs');
+  let budget = require('./file-change-journal').DEFAULTS.maxHashBytes;
+  for (const file of scanned.files || []) {
+    const after = changed.get(file.relative);
+    if (!declared.has(file.relative) || !after || after.size !== file.size || after.size > budget ||
+        deliveryContract._kindOf(file.path) !== 'image' || !deliveryContract._isProcess(file) ||
+        deliveryContract._isProcessDirectory(file) || evidence(file)) continue;
+    budget -= after.size;
+    try {
+      const current = metadata.read(receipt.root, path.join(receipt.root, file.relative), { maxBytes: after.size });
+      if (current.stat.nlink === 1n && current.revision === after.hash) verified.add(file.relative);
+    } catch (_) { /* Missing or changed bytes cannot authorize a delivery. */ }
+  }
+  return verified;
+}
+
 function sessionSnapshot(session, scanned, recovered, candidates) {
   if (!session) return null;
   const historical = require('./runtime-artifacts.cjs').restore(session.cwd, session.artifactHistory);
@@ -115,24 +143,41 @@ function sessionSnapshot(session, scanned, recovered, candidates) {
     ? session.outputSnapshot() : { files: typeof session.outputs === 'function' ? session.outputs() : [] };
   const state = session.snapshot?.() || {};
   const captures = screenshotEvidence.toolPaths(session.cwd, state.tools || []);
-  const declared = deliveryContract.readManifest(session.cwd);
-  const processFiles = new Set((Array.isArray(declared?.processFiles) ? declared.processFiles : [])
-    .filter(value => typeof value === 'string').map(value => path.resolve(session.cwd, value)));
-  const captureKey = file => process.platform === 'win32' ? path.resolve(file.path || '').toLowerCase() : path.resolve(file.path || '');
-  const metadata = file => artifactTitle.decorate(session.cwd, captures.has(captureKey(file)) ||
-    processFiles.has(path.resolve(file.path || '')) || selection.processRoles.has(file.role) ||
-    deliveryContract._kindOf(file.path) === 'image' && deliveryContract._isProcess(file)
-    ? { ...file, processEvidence: true, evidenceSource: captures.has(captureKey(file)) ? 'capture' : 'manifest', primary: false } : file);
-  const got = { ...scanned, files: savedReports.currentFiles(session.cwd, scanned?.files, recovered).filter(currentFile).map(metadata) };
+  const revision = scanned?.turnManifestRevision;
+  const receipt = revision && scanned.delivery?.source === 'manifest'
+    ? deliveryContract.readTurnManifest(session.cwd, scanned.turnSince, scanned.fileChanges) : null;
+  const verifiedManifest = receipt?.revision === revision ? receipt : null;
+  const declared = verifiedManifest?.manifest || deliveryContract.readManifest(session.cwd);
+  const pathKey = value => {
+    const target = path.resolve(session.cwd, value || '');
+    return process.platform === 'win32' ? target.toLowerCase() : target;
+  };
+  const processFiles = new Set([
+    ...(Array.isArray(declared?.processFiles) ? declared.processFiles : []),
+    ...(declared?.deliverables || []).filter(spec => selection.processRoles.has(spec?.role)).map(spec => spec.path || spec.entry),
+  ].filter(value => typeof value === 'string').map(pathKey));
+  const establishedEvidence = file => file.processEvidence || captures.has(pathKey(file.path)) ||
+    processFiles.has(pathKey(file.path)) || selection.processRoles.has(file.role);
+  const historicalEvidence = new Set(historical.filter(file => file.processEvidence).map(file => pathKey(file.path)));
+  const { request, answer } = selection.turn(state), requestedCaptures = selection.requestsCaptures(request);
+  const previews = verifiedManifest && !requestedCaptures ? screenshotEvidence.replyPreviewPaths(session.cwd, answer) : null;
+  const verified = verifiedImages(scanned, verifiedManifest, file => {
+    const key = pathKey(file.path);
+    return establishedEvidence(file) || historicalEvidence.has(key) || previews?.has(key) || !currentFile(file);
+  });
+  const metadata = file => artifactTitle.decorate(session.cwd, establishedEvidence(file) ||
+    deliveryContract._kindOf(file.path) === 'image' && deliveryContract._isProcess(file) && !verified.has(file.relative)
+    ? { ...file, processEvidence: true, evidenceSource: captures.has(pathKey(file.path)) ? 'capture' : file.evidenceSource || 'manifest', primary: false } : file);
+  const got = { ...scanned, ...(verified.size ? { verifiedManifestRevision: revision, verifiedManifestFiles: [...verified] } : {}),
+    files: savedReports.currentFiles(session.cwd, scanned?.files, recovered).filter(currentFile).map(metadata) };
   for (const file of reused) if (!got.files.some(item => item.path === file.path)) got.files.push(file);
   const scannedDelivery = got.delivery || { source: 'legacy', items: got.files };
   const originalDelivery = { ...scannedDelivery, items: [...(scannedDelivery.items || []),
     ...reused.filter(file => !(scannedDelivery.items || []).some(item => item.path === file.path))] };
-  const request = selection.turn(state).request;
-  const allowCaptures = selection.requestsCaptures(request) || !request && originalDelivery.source === 'manifest';
+  const allowCaptures = requestedCaptures || !request && originalDelivery.source === 'manifest';
   const delivery = selection.select(session.cwd, { ...originalDelivery,
     items: originalDelivery.presentation === 'summary' ? [] : savedReports.currentFiles(session.cwd, originalDelivery.items, recovered)
-      .map(file => allowCaptures && !processFiles.has(path.resolve(file.path || '')) && !selection.processRoles.has(file.role)
+      .map(file => allowCaptures && !processFiles.has(pathKey(file.path)) && !selection.processRoles.has(file.role)
         ? artifactTitle.decorate(session.cwd, file) : metadata(file))
       .filter(file => !file.processEvidence && currentFile(file)) }, state);
   if (got.delivery) got.delivery = delivery;

@@ -1,6 +1,21 @@
 /* System-authored capability and requirement copy, shared by renderer and main process. */
 (function (global) {
   const rows = {
+    '原运行仍可能执行。': ['The original run may still execute.', '元の実行はまだ処理される可能性があります。', '원래 실행이 계속 진행될 수 있습니다.'],
+    '原运行仍可能执行。下次运行将独立提交，可能重复执行相同工作。': ['The original run may still execute. A new submission may repeat the same work.', '元の実行はまだ処理される可能性があります。新しく送信すると同じ作業が繰り返される可能性があります。', '원래 실행이 계속 진행될 수 있습니다. 새로 제출하면 같은 작업을 반복할 수 있습니다.'],
+    '查询原运行': ['Check original run', '元の実行を確認', '원래 실행 확인'],
+    '恢复上次提交': ['Recover last submission', '前回の送信を確認', '이전 제출 복구'],
+    '正在处理这次提交，请稍后查看。': ['This submission is still being processed. Check again shortly.', 'この送信は処理中です。しばらくしてから確認してください。', '이 제출을 처리하고 있습니다. 잠시 후 다시 확인하세요.'],
+    '上次执行失败。': ['The previous run failed. ', '前回の実行は失敗しました。', '이전 실행에 실패했습니다. '],
+    '已找到上次提交的执行记录。': ['Found the run for your last submission.', '前回送信した実行の記録が見つかりました。', '이전 제출의 실행 기록을 찾았습니다.'],
+    '无法保存或读取上次提交，请检查客户端存储后再试。': ['Could not save or read the last submission. Check the desktop storage and try again.', '前回の送信を保存または読み取りできません。クライアントのストレージを確認してから再試行してください。', '이전 제출을 저장하거나 읽을 수 없습니다. 클라이언트 저장소를 확인한 후 다시 시도하세요.'],
+    '提交状态已更新，请查看当前操作。': ['The submission status changed. Check the action now available.', '送信状態が更新されました。現在利用できる操作を確認してください。', '제출 상태가 변경되었습니다. 현재 가능한 작업을 확인하세요.'],
+    '服务返回的执行回执不完整': ['The service returned an incomplete run receipt.', 'サービスから返された実行記録が不完全です。', '서비스가 반환한 실행 확인 정보가 불완전합니다.'],
+    '已核对记录，允许新运行': ['I checked the history. Allow a new run', '履歴を確認して新規実行を許可', '기록을 확인했으며 새 실행 허용'],
+    '允许再次独立运行？': ['Allow another independent run?', '別の実行を許可しますか？', '별도의 새 실행을 허용할까요?'],
+    '旧版服务无法确认上次提交。下次运行可能重复执行相同工作。': ['This older Hub cannot confirm the previous submission. A new run may repeat the same work.', '以前のバージョンの Hub では前回の送信を確認できません。新しく実行すると同じ作業が繰り返される可能性があります。', '이전 버전의 Hub에서는 마지막 제출을 확인할 수 없습니다. 새로 실행하면 같은 작업을 반복할 수 있습니다.'],
+    '允许新运行': ['Allow a new run', '新規実行を許可', '새 실행 허용'],
+    '执行结果未确认，请先查看执行记录，避免重复执行。': ['The run result is unconfirmed. Check run history before running again to avoid duplicate work.', '実行結果を確認できません。重複実行を避けるため、再実行する前に実行履歴を確認してください。', '실행 결과를 확인하지 못했습니다. 중복 실행을 피하려면 다시 실행하기 전에 실행 기록을 확인하세요.'],
     "查看技能失败报告": ["View skill failure report","スキルの失敗レポートを表示","스킬 실패 보고서 보기"],
     "技能失败报告": ["Skill failure report","スキル失敗レポート","스킬 실패 보고서"],
     "技能与版本": ["Skills and versions","スキルとバージョン","스킬 및 버전"],

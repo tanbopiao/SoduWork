@@ -3,11 +3,18 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..pagination import PageQuery, list_result, select_rows
 from ..db import get_session
 from ..deps import current_client, identity_only
 from ..models import Client
+from ..pagination import PageQuery, list_result, select_rows
 from ..services import schedule_access
+from ..services.schedule_run_contracts import (
+    MANUAL_REJECTED,
+    MANUAL_UNCONFIRMED,
+    find_manual_submission,
+    manual_submission_key,
+    manual_submission_receipt,
+)
 from .schedule_contract import schedule_payload
 
 router = APIRouter()
@@ -233,6 +240,18 @@ async def my_schedule_runs(sid: str, limit: int = 20,
     return {"items": items}
 
 
+def _manual_key(client, sid, submission_id):
+    try:
+        return manual_submission_key(client, sid, submission_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def _manual_error(submission_id, run_id, code, message):
+    return HTTPException(status_code=502, detail={
+        "code": code, "message": message, "submissionId": submission_id, "scheduleRunId": run_id})
+
+
 @router.post("/schedules/{sid}/run")
 async def run_my_schedule(sid: str, body: dict = Body(default_factory=dict),
                           client: Client = Depends(current_client),
@@ -244,17 +263,33 @@ async def run_my_schedule(sid: str, body: dict = Body(default_factory=dict),
     from ..services import schedule_conversations as conversations
     s = await _my_sch(session, sid, client)
     instance_id = str(body.get("instanceId") or "").strip()[:80]
+    submission_id = body.get("submissionId")
+    key = _manual_key(client, sid, submission_id) if "submissionId" in body else ""
     # A same-account device may trigger a schedule, but a local conversation
     # remains pinned to the schedule's original desktop. Only that desktop
     # may reserve/claim the local inbox occurrence. Cloud runs are returned
     # directly and never pass through the local conversation claim endpoint.
     local_owner = str(s.owner_client_id or "") == str(client.id or "")
     out = await sch.execute_one(
-        session, s, trigger="manual",
+        session, s, trigger="manual", idempotency_key=key,
         execution_instance=(instance_id if local_owner else ""))
+    if out.get("replayed"):
+        return {"submissionId": submission_id, **out}
     if not out.get("ok"):
         await session.commit()
+        uncertain = out.get("code") == MANUAL_UNCONFIRMED
+        if key:
+            raise _manual_error(submission_id, out.get("scheduleRunId"),
+                                MANUAL_UNCONFIRMED if uncertain else MANUAL_REJECTED,
+                                "执行结果待确认，请核对原运行记录" if uncertain else str(out.get("error") or "派发被拒绝")[:200])
+        if uncertain:
+            raise HTTPException(status_code=502, detail="执行结果待确认，请核对原运行记录")
         raise HTTPException(status_code=502, detail="没派出去：" + str(out.get("error"))[:200])
+    if key:
+        # Persist the original envelope and worker reservation before delivering it.
+        # Subsequent errors reading device-local content cannot revoke this admission.
+        await session.commit()
+        out.update(submissionId=submission_id, submissionState="accepted")
     # Immediate execution opens the ordinary chat directly in the desktop
     # client. Return the immutable conversation envelope created with this run
     # so the UI can open the selected base/model without waiting for a second
@@ -269,7 +304,14 @@ async def run_my_schedule(sid: str, body: dict = Body(default_factory=dict),
         # The immediate button owns the run before the background worker polls
         # the inbox. This makes the UI open the chat directly and prevents a
         # second client from consuming the same occurrence first.
-        claimed = await conversations.claim(session, client, run.id, instance_id)
+        try:
+            claimed = await conversations.claim(session, client, run.id, instance_id)
+        except HTTPException as exc:
+            if not key:
+                raise
+            await session.rollback()
+            raise _manual_error(submission_id, out["scheduleRunId"], MANUAL_UNCONFIRMED,
+                                "已保存运行记录，执行端领取结果待确认") from exc
         if claimed.get("ok"):
             receipt = dict(run.receipt or {})
             out["conversationInput"] = dict(claimed.get("input") or {})
@@ -281,6 +323,26 @@ async def run_my_schedule(sid: str, body: dict = Body(default_factory=dict),
     # occurrence.  A busy/terminal response must not let a second client open
     # and submit the same prompt concurrently.
     conversation_input = dict(out.get("conversationInput") or {})
-    if not instance_id:
+    if not key and not instance_id:
         conversation_input = dict(receipt.get("conversationInput") or {})
     return {"ok": True, **out, "conversationInput": conversation_input}
+
+
+@router.get("/schedules/{sid}/manual-submissions/{submission_id}")
+async def read_manual_submission(sid: str, submission_id: str, client: Client = Depends(current_client),
+                                 session: AsyncSession = Depends(get_session)):
+    """Read a receipt without creating, claiming, or resuming work."""
+    await _my_sch(session, sid, client)
+    key = _manual_key(client, sid, submission_id)
+    run = await find_manual_submission(session, key)
+    receipt = await manual_submission_receipt(session, run) if run is not None else {"submissionState": "absent"}
+    return {"supported": True, "submissionId": submission_id, **receipt}
+
+
+@router.post("/schedules/{sid}/manual-submissions/{submission_id}")
+async def submit_manual_schedule(sid: str, submission_id: str, body: dict = Body(default_factory=dict),
+                                 client: Client = Depends(current_client), session: AsyncSession = Depends(get_session)):
+    """An older Hub must reject this URL rather than ignoring an unfamiliar request field."""
+    if "submissionId" in body and body["submissionId"] != submission_id:
+        raise HTTPException(status_code=422, detail="submissionId 与请求路径不一致")
+    return await run_my_schedule(sid, {**body, "submissionId": submission_id}, client, session)

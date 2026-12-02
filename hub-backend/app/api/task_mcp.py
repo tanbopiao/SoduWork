@@ -16,8 +16,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..deps import get_session
 from ..models import Client, User
-from ..services import (audit, device_auth, model_transport,
-                        plugin_mcp_gateway, tasks as svc)
+from ..services import (
+    audit,
+    device_auth,
+    model_transport,
+    plugin_mcp_gateway,
+    resource_leases,
+    task_mcp_receipts,
+)
+from ..services import tasks as svc
 from .ai_proxy import _client_by_bearer
 
 log = logging.getLogger(__name__)
@@ -85,7 +92,8 @@ _TOOLS: list[dict] = [
         "name": "task_create",
         "description": "**真建**一条任务并按需要派给 AI 或起流程。"
                        "★在对话里**不要直接调它**——先用 task_propose 出一张卡让人确认，"
-                       "人点头之后界面自己会建。这个工具留给没有界面的场合（脚本、别的 agent）。",
+                       "人点头之后界面自己会建。这个工具留给没有界面的场合（脚本、别的 agent）。"
+                       "每次业务创建请生成新的 idempotencyKey，同次重试复用原键和参数。",
         "inputSchema": {
             "type": "object",
             "required": ["title"],
@@ -94,12 +102,15 @@ _TOOLS: list[dict] = [
                 "note": {"type": "string", "description": "要办什么，说清楚背景和边界"},
                 "checklist": {"type": "array", "items": _STR,
                               "description": "验收要点：做到这几条才算完（会并进说明里）"},
+                "idempotencyKey": {"type": "string", "minLength": 1, "maxLength": 128,
+                                   "pattern": "^[A-Za-z0-9._:-]+$",
+                                   "description": "创建操作唯一键，重试时保持不变"},
                 "priority": {"type": "string", "enum": ["low", "normal", "high", "critical"]},
                 "due": {"type": "string", "description": "期望完成日，YYYY-MM-DD"},
                 "assigneeKind": {"type": "string", "enum": ["me", "ai"],
                                  "description": "me＝我自己办（只建不派）；ai＝交给 AI"},
                 "agentId": {"type": "string", "description": "assigneeKind=ai 时指定哪台执行机，取自 task_options"},
-                "flow": {"type": "string", "description": "走哪个流程（插件 bindingId），取自 task_options；空＝不走流程"},
+                "flow": {"type": "string", "description": "流程绑定 ID，使用 task_options 返回的 flows[].key；空＝不走流程"},
                 "repoId": {"type": "string", "description": "在哪个工程上干，取自 task_options"},
             },
         },
@@ -179,7 +190,7 @@ async def _options(session: AsyncSession, client: Client) -> dict:
         log.warning("MCP task_options 取 AI 清单失败：%s", type(e).__name__)
     return {
         "agents": agents[:20],
-        "flows": await svc._flow_choices(session),
+        "flows": await svc._flow_choices(session, client, use_binding_ids=True),
         "repos": await svc._repo_choices(session, client),
         "priorities": [{"key": "low", "name": "低"}, {"key": "normal", "name": "普通"},
                        {"key": "high", "name": "高"}, {"key": "critical", "name": "最高"}],
@@ -187,8 +198,53 @@ async def _options(session: AsyncSession, client: Client) -> dict:
     }
 
 
+async def _launch_task(session: AsyncSession, client: Client, tid: str, title: str,
+                       note: str, flow: str, args: dict, operation_id: str = "") -> dict:
+    out = task_mcp_receipts.result(tid, title)
+    brief = note or title
+    try:
+        if flow:
+            from .plugin_client_runs import client_start_run, start_task_run
+            workflow_body: dict[str, str | dict[str, str]] = {"bindingId": flow, "instruction": brief}
+            if args.get("repoId"):
+                workflow_body["repoId"] = str(args["repoId"])
+            if args.get("agentId"):
+                workflow_body["execution"] = {"agentId": str(args["agentId"])}
+            if operation_id:
+                await start_task_run(tid, workflow_body, client, session, run_id=operation_id)
+            else:
+                await client_start_run(task_id=tid, body=workflow_body, client=client, session=session)
+            out["flowStarted"] = True
+        else:
+            from .tasks import ai_dispatch_task
+            dispatch_body = {"brief": brief[:2000]}
+            if args.get("agentId"):
+                dispatch_body["assigneeId"] = str(args["agentId"])
+                dispatch_body["assigneeType"] = "agent"
+            if operation_id:
+                from ..services import task_dispatch
+                receipt = await task_dispatch.dispatch(
+                    tid, dispatch_body, client, session, stable_dispatch_id=operation_id)
+                if receipt.get("pending") or receipt.get("confirmationPending"):
+                    return {**out, "pending": True, "warn": "需求已创建，正在核对执行机回执。"}
+            else:
+                await ai_dispatch_task(tid=tid, body=dispatch_body, client=client, session=session)
+            out["dispatched"] = True
+    except resource_leases.LeaseBusy:
+        return {**out, "pending": True, "warn": "需求已创建，正在核对工作流启动。"}
+    except Exception as e:  # noqa: BLE001
+        # Report launch failure separately from successful task creation.
+        if operation_id:
+            log.warning("MCP 任务启动未返回成功：%s", type(e).__name__)
+            out["warn"] = "需求已创建，但启动未确认。请到需求详情中检查执行状态。"
+        else:
+            out["warn"] = "需求已创建，但执行未开始：%s。可以到需求详情中重试。" % str(e)[:160]
+    return out
+
+
 # Tool implementations.
-async def _call_tool(name: str, args: dict, session: AsyncSession, client: Client) -> dict:
+async def _call_tool(name: str, args: dict, session: AsyncSession, client: Client, *,
+                     claims: dict | None = None, rpc_id: object = None) -> dict:
     if name == "task_options":
         return await _options(session, client)
 
@@ -218,49 +274,30 @@ async def _call_tool(name: str, args: dict, session: AsyncSession, client: Clien
         title = str(args.get("title") or "").strip()
         if not title:
             raise ValueError("title 不能为空")
+        note = _note_with(str(args.get("note") or ""), args.get("checklist"))
         data = {
             "title": title[:80],
-            "note": _note_with(str(args.get("note") or ""), args.get("checklist")),
+            "note": note,
             "source": "对话",
             "status": "todo",
             "priority": str(args.get("priority") or "normal"),
             "due": _due_ms(str(args.get("due") or "")),
         }
-        # Set origin to local to preserve device-owned task semantics.
-        # Other origins identify backend-owned imported or dispatched tasks and restrict client mutations.
-        # Using a different origin can make delete_task reject the task as read-only.
-        # Record the creation channel in source, independently of origin.
+        launch_ai = str(args.get("assigneeKind") or "me") == "ai"
+        flow = str(args.get("flow") or "").strip()
+        operation = task_mcp_receipts.identity(client, args, claims or {}, rpc_id)
+        if operation is not None:
+            async def launch(tid: str, launch_id: str) -> dict:
+                return await _launch_task(session, client, tid, title, note, flow, args, launch_id)
+            return await task_mcp_receipts.create(
+                session, client, operation, data, title, launch_ai=launch_ai, flow=flow, launch=launch)
+
+        # Local origin preserves ownership and edit/delete semantics.
         made = await svc.create_task(session, client.id, data, origin="local")
         tid = str(made.get("id") or "")
-        out = {"id": tid, "title": title, "dispatched": False, "flowStarted": False, "warn": ""}
-        if str(args.get("assigneeKind") or "me") != "ai":
-            return out
-
-        # Start a workflow when selected; otherwise dispatch directly, matching the confirmation card.
-        brief = data["note"] or title
-        flow = str(args.get("flow") or "").strip()
-        try:
-            if flow:
-                from .plugins import client_start_run
-                body = {"bindingId": flow, "instruction": brief}
-                if args.get("repoId"):
-                    body["repoId"] = str(args["repoId"])
-                if args.get("agentId"):
-                    body["execution"] = {"agentId": str(args["agentId"])}
-                await client_start_run(task_id=tid, body=body, client=client, session=session)
-                out["flowStarted"] = True
-            else:
-                from .tasks import ai_dispatch_task
-                body = {"brief": brief[:2000]}
-                if args.get("agentId"):
-                    body["assigneeId"] = str(args["agentId"])
-                    body["assigneeType"] = "agent"
-                await ai_dispatch_task(tid=tid, body=body, client=client, session=session)
-                out["dispatched"] = True
-        except Exception as e:  # noqa: BLE001
-            # Report dispatch failure separately from successful task creation.
-            out["warn"] = "需求已创建，但执行未开始：%s。可以到需求详情中重试。" % str(e)[:160]
-        return out
+        if launch_ai:
+            return await _launch_task(session, client, tid, title, note, flow, args)
+        return task_mcp_receipts.result(tid, title)
 
     if name == "task_list":
         rows = await svc.list_tasks(session, client.id)
@@ -366,7 +403,7 @@ async def rpc(
                         session, client, claims, str(args.get("server") or ""),
                         str(args.get("tool") or ""), args.get("arguments") or {}))
             else:
-                data = await _call_tool(name, args, session, client)
+                data = await _call_tool(name, args, session, client, claims=claims, rpc_id=rid)
         except Exception as e:  # noqa: BLE001
             if isinstance(e, HTTPException) and e.status_code == 499:
                 raise

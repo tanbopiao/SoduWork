@@ -31,7 +31,10 @@ async function publishArchive({ anchor, folder, target, bytes, guard }) {
     try { await fs.link(temporary, target); }
     catch (error) {
       if (error.code === 'EEXIST') return target;
-      if (!['ENOTSUP', 'EOPNOTSUPP', 'EPERM'].includes(error.code)) throw error;
+      // Some Windows volumes report EISDIR for a hard link from a regular file.
+      const windowsFileLinkRejected = process.platform === 'win32' && error.code === 'EISDIR'
+        && (await fs.lstat(temporary)).isFile() && !await exists(target);
+      if (!windowsFileLinkRejected && !['ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'EXDEV'].includes(error.code)) throw error;
       await guard();
       assertNoLinks(anchor, temporary); assertNoLinks(anchor, cachedTarget);
       // Publishing the complete directory cannot replace a nonempty directory

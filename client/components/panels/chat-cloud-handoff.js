@@ -218,11 +218,13 @@
         try { const latest = await api.preview(ref); if (latest?.ok) display(latest); } catch (_) { /* preserve the original failure */ }
         fail(problem.message || '交接没有完成，请核对原请求后重试');
       } finally {
-        busy = false; if (!current()) return;
-        form.removeAttribute('aria-busy');
-        dialog.querySelectorAll('button').forEach(button => { button.disabled = false; });
-        if (!phase && !preview?.targets?.length) submit.disabled = true;
-        if (submit.textContent === '正在交接…' || submit.textContent === '正在核对…') submit.textContent = label;
+        busy = false;
+        if (current()) {
+          form.removeAttribute('aria-busy');
+          dialog.querySelectorAll('button').forEach(button => { button.disabled = false; });
+          if (!phase && !preview?.targets?.length) submit.disabled = true;
+          if (submit.textContent === '正在交接…' || submit.textContent === '正在核对…') submit.textContent = label;
+        }
       }
     }
     dialog.querySelectorAll('[data-cloud-close]').forEach(button => button.addEventListener('click', close));

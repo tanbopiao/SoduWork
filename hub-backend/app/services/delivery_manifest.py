@@ -36,6 +36,7 @@ _SUPPORT_EXTS = {
 _EVIDENCE_WORDS = re.compile(
     r"(^|[/_.-])(screen(?:shot)?s?|shots|preview|evidence|proof|qa|verify|verification|test[-_ ]?report|"
     r"截图|预览|证据|验收|测试报告)([/_.-]|$)", re.I)
+_CAPTURE_PATH = re.compile(r"(?:^|/)\.soduwork/evidence/[^/.][^/]*\.(?:png|jpe?g|gif|webp)$", re.I)
 _BUNDLE_WORDS = re.compile(r"(^|[/_.-])(完整产出|交付包|deliverable|artifact|bundle)([/_.-]|$)", re.I)
 _ZIP_MAX_ENTRIES = 10_000
 _ZIP_MAX_FILE = 512 * 1024 * 1024
@@ -51,13 +52,18 @@ def normalize_name(value: object) -> str:
     return "/".join(parts)[:300]
 
 
+def is_capture_path(name: object) -> bool:
+    """Identify screenshots saved in the desktop tool's reserved directory."""
+    return bool(_CAPTURE_PATH.search(normalize_name(name)))
+
+
 def classify_name(name: object, *, role: str = "output", meta: dict | None = None) -> str:
     """Return primary, supporting, evidence, or internal, giving explicit roles precedence."""
     path = normalize_name(name)
     role = str(role or "").lower()
     meta = dict(meta or {})
     kind = str(meta.get("kind") or meta.get("type") or "").lower()
-    if role == "verification" or kind in {
+    if is_capture_path(path) or role == "verification" or kind in {
             "screenshot", "preview", "proof", "evidence", "test", "qa", "code_review"}:
         return "evidence"
     explicit = str(meta.get("category") or "").strip().lower()

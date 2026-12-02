@@ -73,9 +73,18 @@ function create({ app, identityOf, safeStorage, shell }, { loginHint, authResult
         runtime.platformScope(app, current, key) !== context.scope) throw Error('SoduWork 账号或服务已切换，请重新连接');
     if (expected !== undefined && !lifecycle.current(app, key, context.scope, expected)) throw Error('连接操作已取消');
   }
+  function readForDisplay(context, key) {
+    try { return lifecycle.read(app, key, context.scope); }
+    catch (error) {
+      if (key !== 'feishu' || error.code !== lifecycle.INVALID_STATE) throw error;
+      return { damaged: error.message };
+    }
+  }
   async function snapshot(context, key) {
-    const info = await runtime.inspect(app, key), saved = lifecycle.read(app, key, context.scope);
+    const info = await runtime.inspect(app, key), saved = readForDisplay(context, key);
     await guard(context, key);
+    if (saved.damaged) return { ok: true, provider: key, state: 'error', added: true, connected: false,
+      disconnected: false, installed: info.status === 'installed', recoveryRequired: true, message: saved.damaged };
     const cached = states.get(id(context, key)) || {};
     const job = jobs.get(id(context, key));
     const disconnected = saved.disconnected;
@@ -94,13 +103,14 @@ function create({ app, identityOf, safeStorage, shell }, { loginHint, authResult
       userCode: disconnected ? '' : cached.userCode || '', phase: disconnected ? '' : cached.phase || '',
       expiresAt: disconnected ? 0 : cached.expiresAt || 0, checkedAt: cached.checkedAt || '',
       account: disconnected ? '' : cached.account || '', conflictId:disconnected ? '' : cached.conflictId || '',
+      ...(saved.recovering && saved.cleanupPending ? { recoveryRequired: true } : {}),
       ...(key === 'feishu' ? {registrationId:saved.registration?.id || feishu.registrationId(context.scope)} : {}) };
   }
   const status = async key => snapshot(await owner(key), key);
   async function refresh(key, afterLogin = false) {
     const context = await owner(key, true), name = id(context, key);
-    const saved = lifecycle.read(app, key, context.scope);
-    if (saved.disconnected || states.get(name)?.disconnectError || jobs.has(name) || disconnects.has(name) || (key !== 'feishu' && unfinished(name).length)) return snapshot(context, key);
+    const saved = readForDisplay(context, key);
+    if (saved.damaged || saved.disconnected || states.get(name)?.disconnectError || jobs.has(name) || disconnects.has(name) || (key !== 'feishu' && unfinished(name).length)) return snapshot(context, key);
     if (checks.has(name)) return checks.get(name).completion;
     const job = { controller: new AbortController(), cancelled: false, command: null };
     checks.set(name, job);
@@ -160,6 +170,7 @@ function create({ app, identityOf, safeStorage, shell }, { loginHint, authResult
     if (disconnects.has(name)) throw Error('正在断开本机连接，请稍后重试');
     if (jobs.has(name)) return snapshot(context, key);
     const previous = lifecycle.read(app, key, context.scope);
+    if (previous.recovering && previous.cleanupPending) throw Error('请先完成本机断开，再重新连接');
     if (previous.disconnected) lifecycle.clear(app, key, context.scope);
     const saved = lifecycle.begin(app, key, context.scope, false);
     revision++;
@@ -276,7 +287,9 @@ function create({ app, identityOf, safeStorage, shell }, { loginHint, authResult
     const work = (async () => {
       // Persist the revocation fence before cleanup so restarts, late success, or cleanup failure cannot reuse old authorization.
       let barrier;
-      try { barrier = lifecycle.begin(app, key, context.scope, true); }
+      try {
+        barrier = lifecycle.begin(app, key, context.scope, true, () => feishu.recoverRegistration(app, context.scope, safeStorage));
+      }
       catch (_) {
         retire(name, jobs); retire(name, checks);
         if (key === 'feishu') { try { feishu.closeScope(context.scope); } catch (_) { /* Report persistence failure below. */ } }
@@ -296,7 +309,7 @@ function create({ app, identityOf, safeStorage, shell }, { loginHint, authResult
         if (pending.some(job => job.stopFailed)) throw Error('平台授权程序停止失败，请重试断开');
         await guard(context, key);
         lifecycle.clear(app, key, context.scope);
-        if (key === 'feishu') await feishu.disableRegistration(context.identity, context.scope, () => guard(context, key), barrier.registration);
+        if (key === 'feishu') await feishu.disableRegistration(context.identity, context.scope, () => guard(context, key), barrier.registration, barrier.recovering);
         lifecycle.completeDisconnect(app, key, context.scope, barrier.revision);
       } catch (error) { failure = error.message || '本机连接清理尚未完成，请重试'; }
       if (failure) set(context, key, { state: 'error', disconnectError: failure });

@@ -71,3 +71,57 @@ test('resumed Harness2 errors show guidance while successful JSON and unknown di
     '{"name":"Harness2Error","message":""}', '{"name":"Harness2Error","message":"' + 'x'.repeat(65536) + '"}'])
     assert.equal(errors.message(raw), raw);
 });
+
+test('resumed ACP results enrich only the original occurrence of a reused call ID', async t => {
+  const events = [
+    { seq: 1, round: 1, kind: 'do', callId: 'read', tool: 'Read', arguments: { path: 'first.txt' } },
+    { seq: 2, round: 1, kind: 'out', callId: 'read', text: '', isError: false },
+    { seq: 3, round: 2, kind: 'user', text: 'Read again' },
+    { seq: 4, round: 2, kind: 'do', callId: 'read', tool: 'Read', arguments: { path: 'second.txt' } },
+    { seq: 5, round: 1, kind: 'out', callId: 'read', text: 'First file', isError: false },
+    { seq: 6, round: 2, kind: 'out', callId: 'read', text: 'Second file', isError: false },
+    { seq: 7, round: 2, kind: 'out', callId: 'read', text: '', isError: false },
+  ];
+  const adapter = createRunnerRuntimeAdapter({ runtimeSpec: catalog.runtime('kimi'),
+    modelConfig: { fetchModel: async () => ({ ok: true, model: { id: 'fixture', key: 'fixture' } }) },
+    runnerRuntime: { async rpc(op) {
+      return { ok: true, data: op === 'job.session' ? { status: 'done', items: events } : {} };
+    } },
+  });
+  const session = await adapter.resumeSession({ native: { runner: { openOptions: {
+    cwd: os.tmpdir(), resumePath: 'acp-enriched-replay',
+  } } } });
+  t.after(() => session.dispose());
+  const handle = getRunnerSessionDetails(session).handle;
+  for (let n = 0; n < 300 && handle.snapshot().tools.length < 2; n++) await delay(10);
+  assert.deepEqual(handle.snapshot().tools.map(tool => [tool.callId, tool.args.path, tool.state, tool.result]), [
+    ['read', 'first.txt', 'done', 'First file'], ['read', 'second.txt', 'done', 'Second file'],
+  ]);
+});
+
+test('live ACP results enrich an already ended tool in a later poll', async t => {
+  let enriched = false;
+  const events = [
+    { seq: 1, kind: 'do', callId: 'read', tool: 'Read', arguments: { path: 'report.txt' } },
+    { seq: 2, kind: 'out', callId: 'read', text: '', isError: false },
+  ];
+  const adapter = createRunnerRuntimeAdapter({ runtimeSpec: catalog.runtime('kimi'),
+    modelConfig: { fetchModel: async () => ({ ok: true, model: { id: 'fixture', key: 'fixture' } }) },
+    runnerRuntime: { async rpc(op) {
+      if (op !== 'job.session') return { ok: true, data: {} };
+      return { ok: true, data: { status: enriched ? 'done' : 'running',
+        items: enriched ? [...events, { seq: 3, kind: 'out', callId: 'read', text: 'Report contents', isError: false }] : events } };
+    } },
+  });
+  const session = await adapter.resumeSession({ native: { runner: { openOptions: {
+    cwd: os.tmpdir(), resumePath: 'acp-enriched-live',
+  } } } });
+  t.after(() => session.dispose());
+  const handle = getRunnerSessionDetails(session).handle;
+  for (let n = 0; n < 300 && !handle.snapshot().tools.length; n++) await delay(10);
+  assert.deepEqual(handle.snapshot().tools.map(tool => [tool.state, tool.result]), [['done', '']]);
+  enriched = true;
+  for (let n = 0; n < 300 && !handle.snapshot().tools.some(tool => tool.result); n++) await delay(10);
+  assert.deepEqual(handle.snapshot().tools.map(tool => [tool.callId, tool.args.path, tool.result]),
+    [['read', 'report.txt', 'Report contents']]);
+});

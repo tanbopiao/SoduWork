@@ -5,6 +5,7 @@
  * path in SODUWORK_MCP_SERVERS.
  */
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import { readFileSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -157,6 +158,13 @@ async function soduWorkHttpSession(spec, fn) {
   }
   let id = 0, protocolVersion = '';
   const send = async (method, params, notification = false) => {
+    if (!appLease && method === 'tools/call' && params?.name === 'task_create' &&
+        params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments) &&
+        !Object.hasOwn(params.arguments, 'idempotencyKey')) {
+      const idempotencyKey = randomUUID();
+      console.error(`[MCP task_create] idempotencyKey=${idempotencyKey}。如需重试，请将本键放入原参数。`);
+      params = { ...params, arguments: { ...params.arguments, idempotencyKey } };
+    }
     const ctl = new AbortController();
     const runtime = runtimePolicy(spec, method);
     const timer = setTimeout(() => ctl.abort(), runtime.timeoutMs);

@@ -1,6 +1,10 @@
 import { DOMParser, XMLSerializer } from '@xmldom/xmldom'
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+const revisionElements = new Set([
+  'ins', 'del', 'moveFrom', 'moveTo', 'pPrChange', 'rPrChange', 'sectPrChange', 'numberingChange',
+  'tblPrChange', 'tblPrExChange', 'tblGridChange', 'trPrChange', 'tcPrChange', 'cellIns', 'cellDel', 'cellMerge',
+])
 const children = (node, name) => Array.from(node?.childNodes || []).filter(n => n.namespaceURI === W && n.localName === name)
 const child = (node, name) => children(node, name)[0]
 const attr = (node, name = 'val') => node?.getAttributeNS(W, name) || ''
@@ -88,7 +92,7 @@ function formatNumber(number, format) {
 // bookmarks bind XML paragraphs to its AST, including paragraphs inside tables.
 export function prepareDocxLayout(documentXml, stylesXml, numberingXml) {
   const document = parse(documentXml), styles = parse(stylesXml), numbering = parse(numberingXml)
-  if (['ins', 'del', 'moveFrom', 'moveTo'].some(name => descendants(document, name).length)) throw Error('LEGAL_IMPORT_REVISIONS')
+  if (descendants(document, '*').some(node => revisionElements.has(node.localName))) throw Error('LEGAL_IMPORT_REVISIONS')
   const styleNodes = new Map(descendants(styles, 'style').map(node => [attr(node, 'styleId'), node]))
   const defaultId = [...styleNodes].find(([, node]) => attr(node, 'type') === 'paragraph' && attr(node, 'default') === '1')?.[0]
   const defaults = child(styles?.documentElement, 'docDefaults')

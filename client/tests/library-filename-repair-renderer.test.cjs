@@ -53,16 +53,27 @@ test('only Rename is shown for ordinary and damaged local files', () => {
   assert.doesNotMatch(f.itemActions(local), /data-library-rename|data-library-repair-filename/);
 });
 
-test('the original rename dialog submits the user-confirmed title for local and remote files', async () => {
+test('ordinary rename submits only the title for local and remote files', async () => {
   for (const row of [local, { ...local, filenameIssue: 'check' }, { ...local, id: 'remote-file', backend: 'nfs' }]) {
     const f = fixture('confirmed.pdf'); f.state.items = [row];
     await f.renameItem(f.button, row.id);
     assert.equal(f.prompts[0].title, '重命名文件');
     assert.equal(f.prompts[0].value, 'Visible title.p');
+    assert.equal(Boolean(f.prompts[0].completeFilename), row.id.startsWith('local-'));
     assert.deepEqual(JSON.parse(JSON.stringify(f.calls)), [['update', row.id, { title: 'confirmed.pdf' }]]);
     assert.equal(f.notifications.at(-1), '已重命名');
     assert.equal(f.button.disabled, false);
   }
+});
+
+test('the local Rename dialog can explicitly repair a short legacy suffix without inferring its format', async () => {
+  const short = { ...local, title: 'short', filename: 'short.p' };
+  const f = fixture({ filename: 'report.pdf' }); f.state.items = [short];
+  await f.renameItem(f.button, short.id);
+  assert.equal(f.prompts[0].value, 'short.p');
+  assert.equal(f.prompts[0].completeFilename, '保存完整文件名');
+  assert.deepEqual(f.calls, [['repair', short.id, 'report.pdf']]);
+  assert.equal(f.notifications.at(-1), '已重命名');
 });
 
 test('cancelling or accepting the current visible name does not mutate the library', async () => {
@@ -75,12 +86,14 @@ test('cancelling or accepting the current visible name does not mutate the libra
 
 test('a pending rename is cancelled after an account switch, listing removal or entry into trash', async () => {
   for (const invalidate of [f => f.switchAccount(), f => { f.state.items = []; }, f => { f.state.scope = 'trash'; }]) {
-    const f = fixture(); f.state.items = [local];
-    const operation = f.renameItem(f.button, local.id);
-    assert.equal(f.prompts.length, 1);
-    invalidate(f); f.finish('late.pdf');
-    await operation;
-    assert.deepEqual(f.calls, []); assert.deepEqual(f.notifications, []);
+    for (const answer of ['late.pdf', { filename: 'late.pdf' }]) {
+      const f = fixture(); f.state.items = [local];
+      const operation = f.renameItem(f.button, local.id);
+      assert.equal(f.prompts.length, 1);
+      invalidate(f); f.finish(answer);
+      await operation;
+      assert.deepEqual(f.calls, []); assert.deepEqual(f.notifications, []);
+    }
   }
 });
 

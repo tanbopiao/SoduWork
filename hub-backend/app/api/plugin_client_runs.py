@@ -119,6 +119,11 @@ async def client_start_run(
     """Allow task owners to start project-approved plugins without granting import, trust, or
     binding-management permissions.
     """
+    return await start_task_run(task_id, body, client, session)
+
+
+async def start_task_run(task_id: str, body: dict, client: Client,
+                         session: AsyncSession, *, run_id: str | None = None) -> dict:
     from ..services import task_access
     await task_access.reserve_task_write(session, task_id, client.id)
     task = await session.get(Task, task_id, with_for_update=True, populate_existing=True)
@@ -142,13 +147,22 @@ async def client_start_run(
         source = await session.get(am.WorkflowRun, source_id) if source_id else None
         if source_id and source is None:
             raise ValueError("要续接的历史流程不存在")
-        starter = workflow_engine.start_from_evidence if source else workflow_engine.start
-        extra = ({"source_run": source, "target_key": str(body.get("startAtNode") or "")}
-                 if source else {"conversation_turn": body.get("conversationTurn")})
-        run = await starter(
-            session, task, binding, inputs, actor_id=str(client.user_ref or client.id),
-            execution=body.get("execution"), instruction=str(body.get("instruction") or ""),
-            repo_id=str(body.get("repoId") or ""), **extra)
+        actor_id = str(client.user_ref or client.id)
+        execution, instruction = body.get("execution"), str(body.get("instruction") or "")
+        repo_id = str(body.get("repoId") or "")
+        if run_id is not None and source is None:
+            from ..services.workflow_runs import start_with_id
+            run = await start_with_id(
+                session, task, binding, inputs, run_id=run_id, actor_id=actor_id,
+                execution=execution, instruction=instruction, repo_id=repo_id,
+                conversation_turn=body.get("conversationTurn"))
+        else:
+            starter = workflow_engine.start_from_evidence if source else workflow_engine.start
+            extra = ({"source_run": source, "target_key": str(body.get("startAtNode") or "")}
+                     if source else {"conversation_turn": body.get("conversationTurn")})
+            run = await starter(
+                session, task, binding, inputs, actor_id=actor_id, execution=execution,
+                instruction=instruction, repo_id=repo_id, **extra)
     except ValueError as e:
         raise _conflict(e) from e
     return await workflow_engine.run_api(session, run)

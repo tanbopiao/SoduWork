@@ -6,7 +6,7 @@ async function requestArtifact(request, wait, relative, offset = 0) {
   for (let attempt = 0; ; attempt++) {
     const response = await request(relative, offset
       ? { headers: { Range: `bytes=${offset}-` } } : {}, 30000, async res => {
-      if (res.ok && res.body) return { res };
+      if ((res.ok && res.body) || (offset > 0 && res.status === 416)) return { res };
       let detail = '';
       try {
         const data = JSON.parse(await res.text());

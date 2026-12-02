@@ -24,14 +24,26 @@ function patchSource(file) {
   }
   if (source.includes(MARKER)) return { ok: true, already: true, file };
 
-  const cwdBlock = `function useExtensionCacheCwd(cwd) {
+  const cwdVariants = [
+    // Pi 1.4.0: direct string comparison of the cached cwd.
+    `function useExtensionCacheCwd(cwd) {
     const resolvedCwd = resolvePath(cwd);
     if (extensionCacheCwd !== undefined && extensionCacheCwd !== resolvedCwd) {
         clearExtensionCache();
     }
     extensionCacheCwd = resolvedCwd;
     return { cwd: resolvedCwd, generation: extensionCacheGeneration };
-}`;
+}`,
+    // Pi 1.7.0: pathsEqual comparison of the cached cwd.
+    `function useExtensionCacheCwd(cwd) {
+    const resolvedCwd = resolvePath(cwd);
+    if (extensionCacheCwd !== undefined && !pathsEqual(extensionCacheCwd, resolvedCwd)) {
+        clearExtensionCache();
+    }
+    extensionCacheCwd = resolvedCwd;
+    return { cwd: resolvedCwd, generation: extensionCacheGeneration };
+}`,
+  ];
   const cwdReplacement = `function useExtensionCacheCwd(cwd) {
     const resolvedCwd = resolvePath(cwd);
     // ${MARKER}: cache factories across per-chat working directories. The
@@ -51,7 +63,8 @@ function patchSource(file) {
     return (cacheToken !== undefined &&
         extensionCacheGeneration === cacheToken.generation);
 }`;
-  if (!source.includes(cwdBlock) || !source.includes(tokenBlock)) {
+  const cwdBlock = cwdVariants.find(variant => source.includes(variant));
+  if (!cwdBlock || !source.includes(tokenBlock)) {
     return { ok: false, file, reason: 'unsupported Pi extension loader layout' };
   }
   const next = source.replace(cwdBlock, cwdReplacement).replace(tokenBlock, tokenReplacement);

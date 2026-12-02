@@ -69,13 +69,14 @@ function mergeHeaders(options, identity, preferSecret) {
 async function fetchWithDeviceAuthRetry(identity, url, options = {}, fetchImpl = global.fetch) {
   const context = require('./agent-runtime/process-context').current();
   if (context) return context.authFetch(identity, url, options);
+  const { noAuthReplay, ...fetchOptions } = options;
   const original = { ...identity };
   const send = async current => {
     const admitted = requestAdmission?.(current);
     const signal = admitted ? (options.signal ? AbortSignal.any([options.signal, admitted.signal]) : admitted.signal) : options.signal;
     signal?.throwIfAborted();
     const response = await fetchImpl(url, {
-      ...options, signal,
+      ...fetchOptions, signal,
       headers: mergeHeaders(options, admitted?.identity || current, false),
     });
     if (signal?.aborted) await response.body?.cancel?.().catch(() => {});
@@ -83,7 +84,7 @@ async function fetchWithDeviceAuthRetry(identity, url, options = {}, fetchImpl =
     return response;
   };
   let response = await send(original);
-  if (response && Number(response.status) === 401 && original.session) {
+  if (!noAuthReplay && response && Number(response.status) === 401 && original.session) {
     const refreshed = await refreshIdentity(original, options.signal);
     if (refreshed) {
       await response.body?.cancel?.().catch(() => {});

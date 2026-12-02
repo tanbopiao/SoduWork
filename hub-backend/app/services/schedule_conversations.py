@@ -212,6 +212,22 @@ async def locked_run(session, client, run_id):
     return run
 
 
+async def _update_manual_worker(session, run, observed, receipt, **values):
+    """Fence competing claim/starting acknowledgements even where FOR UPDATE is ignored."""
+    from sqlalchemy import update
+
+    table = models.AiScheduleRun
+    matches = [table.id == run.id, table.state == run.state]
+    for field in ('worker', 'conversationId', 'leaseUntil'):
+        value = observed.get(field)
+        column = table.receipt[field].as_float() if field == 'leaseUntil' else table.receipt[field].as_string()
+        matches.append(column == value if value is not None else column.is_(None))
+    updated = await session.execute(update(table).where(*matches).values(receipt=receipt, **values)
+                                    .execution_options(synchronize_session=False))
+    await session.refresh(run)
+    return bool(updated.rowcount)
+
+
 async def claim(session, client, run_id, instance):
     if not instance or len(instance) > 80:
         raise HTTPException(400, '缺少有效的执行端标识')
@@ -220,7 +236,8 @@ async def claim(session, client, run_id, instance):
     await expire_run(session, run)
     raw_receipt = dict(run.receipt or {})
     receipt = sanitize_schedule_model_payload(raw_receipt)
-    receipt_changed = receipt != raw_receipt
+    keyed = (run.idempotency_key or '').startswith('manual-submission:')
+    receipt_changed = receipt != raw_receipt and not keyed
     if receipt_changed:
         run.receipt = receipt
     if run.state in ('succeeded', 'failed', 'cancelled'):
@@ -279,10 +296,15 @@ async def claim(session, client, run_id, instance):
     else:
         receipt.pop('previousWorker', None)
     receipt.update(worker=instance, leaseUntil=now + RESERVATION_LEASE_SECONDS)
-    run.receipt = receipt
+    if keyed:
+        if not await _update_manual_worker(session, run, raw_receipt, receipt):
+            return {'ok': False, 'busy': True}
+    else:
+        run.receipt = receipt
     await session.commit()
     return {'ok': True, 'input': envelope, 'scheduleId': str(run.schedule_id or ''),
             'trigger': run.trigger,
+            **({'keyedManualSubmission': True} if keyed else {}),
             'conversationId': receipt.get('conversationId', '')}
 
 
@@ -349,6 +371,11 @@ async def acknowledge(session, client, run_id, body):
     if run.state in ('succeeded', 'failed', 'cancelled'):
         await session.commit()
         return {'ok': True, 'state': run.state}
+    keyed_start = state == 'starting' and (run.idempotency_key or '').startswith('manual-submission:')
+    if keyed_start and (not ack_worker or not cid.strip() or cid != body.get('conversationId')):
+        raise HTTPException(400, '缺少有效的执行端或普通会话标识')
+    if keyed_start and run.state == 'running' and same_conversation:
+        return {'ok': True, 'state': run.state}
     if state in ('running', 'succeeded') and not cid:
         raise HTTPException(400, '缺少普通会话标识')
     receipt.update(conversationId=cid, leaseUntil=datetime.now(timezone.utc).timestamp() + 300)
@@ -359,7 +386,15 @@ async def acknowledge(session, client, run_id, body):
         # the current worker settles the run, discard the old owner edge so a
         # later stale acknowledgement cannot be mistaken for a valid handoff.
         receipt.pop('previousWorker', None)
-    run.receipt = receipt
+    if keyed_start:
+        # Only the worker whose binding was durably committed may send the first prompt.
+        if not await _update_manual_worker(session, run, run.receipt or {}, receipt,
+                                           state=state, error='', finished_at=None):
+            if run.state in ('succeeded', 'failed', 'cancelled'):
+                return {'ok': True, 'state': run.state}
+            raise HTTPException(409, '本次执行已变更，请查看原运行记录')
+    else:
+        run.receipt = receipt
     run.state = state
     run.error = str(body.get('error') or '')[:1200] if state == 'failed' else ''
     run.finished_at = datetime.now(timezone.utc) if state in ('succeeded', 'failed', 'cancelled') else None
@@ -374,4 +409,6 @@ async def acknowledge(session, client, run_id, body):
         if schedule is not None and schedule_timing.matches(schedule, run):
             schedule.last_error = run.error[:400]
     await session.commit()
-    return {'ok': True, 'state': state}
+    return {'ok': True, 'state': state, **({
+        'scheduleRunId': run_id, 'instanceId': ack_worker, 'conversationId': cid,
+    } if keyed_start else {})}

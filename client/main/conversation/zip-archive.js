@@ -54,6 +54,7 @@ function captureFileEntries(entries) {
 }
 function collect(root) {
   const result = []; let total = 0;
+  const names = new Set(), directories = new Set();
   function walk(dir, rel, depth) {
     if (result.length >= MAX_FILES) return;
     const entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -73,9 +74,17 @@ function collect(root) {
       if (SKIP_FILE.test(next)) continue;
       if (ent.isDirectory()) { walk(full, next, depth + 1); continue; }
       if (!ent.isFile()) continue;
+      const name = next.replace(/\\/g, "/"), parts = name.split("/");
+      const parents = parts.slice(0, -1).map((_, index) => parts.slice(0, index + 1).join("/"));
+      // Distinct POSIX names can become the same ZIP member, or turn a file
+      // into another member's parent, after the existing separator conversion.
+      if (names.has(name) || directories.has(name) || parents.some(parent => names.has(parent))) {
+        throw Object.assign(new Error("Folder contains conflicting ZIP paths; rename files or folders before sharing"), { code: 'ZIP_PATH_COLLISION' });
+      }
+      names.add(name); for (const parent of parents) directories.add(parent);
       const st = fs.statSync(full);
       if (st.size > MAX_BYTES || total + st.size > MAX_BYTES) throw new Error("Folder is larger than 24 MB; remove dependencies or media files");
-      total += st.size; result.push({ full, name: next.replace(/\\/g, "/"), st });
+      total += st.size; result.push({ full, name, st });
     }
   }
   walk(root, "", 0);

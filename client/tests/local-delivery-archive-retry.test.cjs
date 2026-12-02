@@ -170,7 +170,19 @@ for (const valid of [true, false]) {
   });
 }
 
-for (const code of ['ENOTSUP', 'EOPNOTSUPP', 'EPERM']) {
+test('a directory appearing at the archive path is never published as a ZIP', async t => {
+  const f = await fixture(t);
+  t.mock.method(fs, 'link', async () => {
+    await fs.mkdir(f.target);
+    throw Object.assign(Error('target is a directory'), { code: 'EISDIR' });
+  });
+  await assert.rejects(create(f.input), { code: 'EISDIR' });
+  assert.equal((await fs.lstat(f.target)).isDirectory(), true);
+});
+
+const unsupportedLinkCodes = ['ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'EXDEV'];
+if (process.platform === 'win32') unsupportedLinkCodes.push('EISDIR');
+for (const code of unsupportedLinkCodes) {
   test(`a filesystem rejecting hard links with ${code} creates and reuses a complete ZIP`, async t => {
     const f = await fixture(t);
     t.mock.method(fs, 'link', async () => { throw Object.assign(Error('hard links unavailable'), { code }); });

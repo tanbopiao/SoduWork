@@ -444,6 +444,26 @@ function _eventKind(touched, state) {
   return 'state.changed';
 }
 
+async function probeRuntime(runtime, adapterId) {
+  const timeout = 15000;
+  const deadline = performance.now() + timeout;
+  const probe = budget => runtime.rpc('runtime.detect', { key: adapterId }, budget);
+  let reply = await probe(timeout);
+  // The chooser and session can probe the same runtime at the same time.
+  // The Runner explicitly rejects the second request before executing it.
+  for (const delay of [100, 250, 500, 1000]) {
+    if (reply?.ok !== false || reply.code !== 'RUNNER_RPC_BUSY' ||
+        reply.retryable !== true || reply.uncertain !== false) break;
+    // rpc() imposes a one-second minimum timeout on each request.
+    if (deadline - performance.now() < delay + 1000) break;
+    await new Promise(resolve => setTimeout(resolve, delay));
+    const remaining = Math.floor(deadline - performance.now());
+    if (remaining < 1000) break;
+    reply = await probe(remaining);
+  }
+  return reply;
+}
+
 async function createRunnerHandle(request, defaults, initialSession) {
   const opts = _legacyOptions(request);
   const runtime = defaults.runnerRuntime || runnerRuntime;
@@ -492,7 +512,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
   const cwd = path.resolve(String(opts.cwd || process.cwd()));
   let accessControl = { schema: 'soduwork.access-policy/v1', supported: false, modes: [], canChangeDuringSession: false };
   if (opts.accessPolicy) {
-    const probe = await runtime.rpc('runtime.detect', { key: adapterId }, 15000);
+    const probe = await probeRuntime(runtime, adapterId);
     if (!probe?.ok) {
       throw new RuntimeContractError('RUNNER_PROBE_FAILED', '执行机探测失败，请检查执行机状态后重试');
     }
@@ -658,7 +678,9 @@ async function createRunnerHandle(request, defaults, initialSession) {
   }
 
   let activeFileJournal = null;
+  let completedOutputJournal = null;
   async function beginFileJournal(turnId) {
+    completedOutputJournal = null;
     const journal = { turnId: String(turnId || ''), before: null };
     activeFileJournal = journal;
     try { journal.before = await fileChangeJournal.snapshot(cwd); } catch (_) { journal.before = null; }
@@ -725,6 +747,14 @@ async function createRunnerHandle(request, defaults, initialSession) {
   }
 
   const messageStream = require('./runner-messages').create(state, redact);
+  const toolsByCall = new Map();
+  let legacyToolTurn = 0;
+  function toolCallKey(item) {
+    if (!item.callId) return '';
+    const round = item.round || item._round;
+    return JSON.stringify([round ? String(round) : 'legacy:' + legacyToolTurn,
+      String(item.seg || 1), item.admissionKey || '', String(item.callId)]);
+  }
   let pendingUserEcho = null;
   let lastConfirmedAdmissionKey = '';
 
@@ -755,6 +785,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
 
   function appendItem(item) {
     const kind = String(item.kind || '');
+    if (kind === 'user' || kind === 'turn-end') legacyToolTurn++;
     const eventAt = _eventAt(item);
     state.lastActivityAt = Math.max(Number(state.lastActivityAt || 0), eventAt);
     const rawText = redact(_text(item.full || item.text, 50000));
@@ -832,19 +863,24 @@ async function createRunnerHandle(request, defaults, initialSession) {
         startedAt: eventAt, lastProgressAt: eventAt,
       };
       state.tools.push(tool);
+      const call = toolCallKey(item);
+      if (call) toolsByCall.set(call, tool);
       return;
     }
     if (kind === 'out') {
       messageStream.takePreparation(item);
-      const current = [...state.tools].reverse().find((tool) => tool.state === 'running' &&
-        (!item.callId || tool.callId === String(item.callId)));
+      const call = toolCallKey(item);
+      // The first ACP notification can end a tool before its result arrives.
+      // Associate later receipts with the original call, even across polls.
+      const current = call ? toolsByCall.get(call) : state.tools.findLast(tool => tool.state === 'running');
       const cancelled = item.state === 'cancelled' && ['access-change', 'output-limit'].includes(item.cancelReason) && item.isError === false;
       const isError = !cancelled && (typeof item.isError === 'boolean' ? item.isError
         : /error|stderr|\u9519\u8bef/i.test(String(item.tool || '')));
       const resultState = cancelled ? 'cancelled' : isError ? 'error' : 'done';
       const result = isError ? require('../access-control/errors').message(text) : text;
       if (current) {
-        current.result = result;
+        if (current.state === 'cancelled' && !cancelled) return;
+        if (result || !current.result) current.result = result;
         current.isError = isError;
         current.state = resultState;
         if (cancelled) current.cancelReason = item.cancelReason;
@@ -1638,6 +1674,8 @@ async function createRunnerHandle(request, defaults, initialSession) {
           state.completion = { reason: 'cancelled' };
         }
       } else if (result?.ok && !result.paused && !result.recovering && !cancelled()) {
+        // Only the successful current turn can extend the output inventory.
+        completedOutputJournal = state.fileChanges || null;
         state.status = 'idle'; state.statusText = '';
       }
       return result;
@@ -2119,11 +2157,19 @@ async function createRunnerHandle(request, defaults, initialSession) {
       return goalControls.disableGoal();
     } } : {}),
     outputs() { return outputs.list(cwd, outputSince); },
-    outputSnapshot() { return { ...outputs.scan(cwd, outputSince, state.startedAt), fileChanges: state.fileChanges || null, pluginValidation: pluginGeneration.records(handle) }; },
+    outputSnapshot() {
+      const fileChanges = state.fileChanges || null;
+      const journal = completedOutputJournal === fileChanges ? fileChanges : null;
+      const scanned = outputs.scan(cwd, outputSince, state.startedAt, journal);
+      return { ...scanned, fileChanges, pluginValidation: pluginGeneration.records(handle) };
+    },
     async outputSnapshotAsync() {
       const since = outputSince, turnSince = state.startedAt, fileChanges = state.fileChanges || null;
-      const scanned = await outputs.scanAsync(cwd, since, turnSince);
-      if (outputSince !== since || state.startedAt !== turnSince || (state.fileChanges || null) !== fileChanges)
+      const completed = completedOutputJournal;
+      const journal = completed === fileChanges ? fileChanges : null;
+      const scanned = await outputs.scanAsync(cwd, since, turnSince, journal);
+      if (outputSince !== since || state.startedAt !== turnSince || (state.fileChanges || null) !== fileChanges ||
+          completedOutputJournal !== completed)
         throw Error('当前轮次的成果已变化，请刷新后重试');
       return { ...scanned, fileChanges, pluginValidation: pluginGeneration.records(handle) };
     },
@@ -2281,7 +2327,11 @@ function createRunnerRuntimeAdapter(options) {
     capabilities: runnerCapabilities(runtimeSpec),
     async detect() {
       try {
-        const reply = await runtime.rpc('runtime.detect', { key: adapterId }, 15000);
+        const reply = await probeRuntime(runtime, adapterId);
+        if (reply?.ok === false) {
+          return { ok: false, state: 'error', reason: reply.code === 'RUNNER_RPC_BUSY'
+            ? '执行机正在处理其他探测，请稍后重试' : '执行机探测失败，请检查执行机状态后重试' };
+        }
         const item = reply && reply.data || {};
         return item.installed && !['unauthed', 'nollm', 'missing'].includes(item.state)
           ? { ok: true, version: item.version || '', path: item.bin || '', state: item.state || 'ready',

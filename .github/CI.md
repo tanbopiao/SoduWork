@@ -16,7 +16,7 @@ Ordinary checks use read-only permissions, do not persist checkout credentials, 
 
 `workflows/release.yml` builds Client and Hub together (or a diagnostic component subset) with shared quality checks and immutable candidates. Only the final draft upload job receives write permission. It creates a Draft Release for internal testing and never publishes it automatically. Client and Hub publication runs only after the distribution scope, third-party release evidence and Client upgrade baselines pass preflight. See [release setup and boundaries](RELEASE.md).
 
-Dependabot proposes updates for GitHub Actions, both npm lockfiles, and backend pip requirements. Review dependency changes, license evidence and secret exceptions together. Ordinary PRs use Git's file inventory and do not maintain a source manifest. Source exports generate their own manifests from committed archive bytes; archive integrity tests remain part of CI.
+Dependabot proposes updates for GitHub Actions, the application and JavaScript lint lockfiles, and backend pip requirements. Review dependency changes, license evidence and secret exceptions together. Ordinary PRs use Git's file inventory and do not maintain a source manifest. Source exports generate their own manifests from committed archive bytes; archive integrity tests remain part of CI.
 
 These workflows must run in the target GitHub repository before their platform results can be claimed. Local Windows checks do not constitute a successful GitHub Actions run.
 

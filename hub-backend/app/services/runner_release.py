@@ -19,7 +19,8 @@ def version_tuple(value: str) -> tuple[int, int, int] | None:
     match = _VERSION_RE.match(str(value or "").strip())
     if not match:
         return None
-    return tuple(int(part or 0) for part in match.groups())
+    major, minor, patch = match.groups(default="0")
+    return int(major), int(minor), int(patch)
 
 
 def release_state(current: str, target: str = RUNNER_VERSION) -> dict:

@@ -215,7 +215,7 @@
     '使用技能、连接器与企业插件扩展能力': 'Extend capabilities with skills, connectors and enterprise plugins', '配置个人模型与调用额度': 'Configure personal models and usage quota', '管理 Agent、Runner 与可用状态': 'Manage agents, Runners and availability',
     '管理代码提交身份与访问凭据': 'Manage commit identities and access credentials', '导入会话，确认摘要后用于后续工作': 'Import chats and review summaries for future work',
     '查看个人 AI 消耗、工作场景与 Agent 分布': 'Review AI usage by workflow and agent', '回看任务与审批提醒': "Review issue and approval notifications", '查看完整过程、证据与下一步': 'View the full process, evidence and next steps',
-    '正在连接服务': 'Connecting to service', '收起最近任务': "Collapse recent issues", '展开协作': 'Expand collaboration', '收起协作': 'Collapse collaboration', '这条会话暂时删不掉': 'Cannot delete this chat right now',
+    '收起最近任务': "Collapse recent issues", '展开协作': 'Expand collaboration', '收起协作': 'Collapse collaboration', '这条会话暂时删不掉': 'Cannot delete this chat right now',
     '展开最近聊天': 'Expand recent chats', '展开置顶': 'Expand pinned chats', '展开项目': 'Expand projects', '收起项目': 'Collapse projects',
     '请先打开一个会话': 'Open a chat first', '请更新客户端后使用会话改名': 'Update the client to rename chats', '未命名对话': 'Untitled chat', '取消置顶': 'Unpin', '置顶聊天': 'Pin chat', '删除聊天': 'Delete chat',
     '拖入会话，开始整理': 'Drag chats here to organize them', '没有更多聊天': 'No more chats', '正在加载聊天…': 'Loading chats…', '当前工作目录': 'Current work directory',

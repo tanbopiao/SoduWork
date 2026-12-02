@@ -154,13 +154,14 @@ app.whenReady().then(async()=>{
  await shot('submitting');
  await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
  assert.equal(await js('getComputedStyle(document.querySelector(".sch-icon-action[aria-busy=true] svg")).animationName'),'none');
- await js('releaseRun({waitingForDevice:true})');await until('document.querySelector("#schRunLayer").classList.contains("show")&&!document.querySelector(".sch-icon-action:disabled")');
- assert.equal(await js('document.querySelector('+JSON.stringify(sel('run'))+').textContent'),'');await click('.sch-run-close');
+ await js('releaseRun({ok:true,scheduleRunId:"fixture-run",conversationId:"fixture-chat"})');await until('calls.openedChat==="fixture-chat"');
+ assert.equal(await js('document.querySelector("#schRunLayer").classList.contains("show")'),false);
+ await js('openSchedulePanel()');await until('!document.querySelector(".sch-icon-action:disabled")');
+ assert.equal(await js('document.querySelector('+JSON.stringify(sel('run'))+').textContent'),'');
  await click(sel('run'));await js('rejectRun(new Error("隔离测试：请求未成功"))');
- await until('notice.includes("没派出去")&&!document.querySelector(".sch-icon-action:disabled")');
+ await until('notice.includes("执行结果未确认")&&!document.querySelector(".sch-icon-action:disabled")');
  assert.equal(await js('document.querySelector('+JSON.stringify(sel('run'))+').querySelectorAll("svg").length'),1);
  report.checks.push('Pending run uses an accessible same-size spinner, duplicate clicks are blocked, success/failure restore the play icon, reduced motion stops rotation');
- await click('.sch-run-close');
  await win.webContents.debugger.sendCommand('Emulation.setTouchEmulationEnabled',{enabled:true});
  await until('matchMedia("(pointer:coarse)").matches');
  assert.equal(await js('document.querySelector(".sch-icon-action").getBoundingClientRect().width'),44);

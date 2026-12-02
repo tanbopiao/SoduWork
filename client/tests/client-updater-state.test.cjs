@@ -491,6 +491,34 @@ test('an artifact server ignoring Range restarts once from zero and still verifi
   } finally { await ctx.restore(); }
 });
 
+for (const rejectFull of [false, true]) {
+  test('a 416 on a resumed signed artifact retries from zero once (full request fails: ' + rejectFull + ')', async () => {
+    const ctx = await fixture('1.2.12', { download: true,
+      artifactResponse: (_options, attempt) => attempt === 1 || rejectFull
+        ? new Response('Range Not Satisfiable', { status: 416 }) : null });
+    const target = path.join(ctx.updateRoot, ctx.manifest.artifact.name);
+    const partial = target + '.part';
+    await fsp.writeFile(partial, Buffer.alloc(65536, 0x22));
+    try {
+      const state = await withPlatform('win32', () => updater.check({ testMode: true }));
+      assert.equal(ctx.artifactRequests.length, 2);
+      assert.equal(ctx.artifactRequests[0].headers.Range, 'bytes=65536-');
+      assert.equal(ctx.artifactRequests[1].headers.Range, undefined);
+      await assert.rejects(fsp.stat(partial), { code: 'ENOENT' });
+      if (rejectFull) {
+        assert.equal(state.state, 'failed');
+        assert.match(state.rawError, /HTTP 416/);
+        await assert.rejects(fsp.stat(target), { code: 'ENOENT' });
+      } else {
+        assert.equal(state.state, 'downloaded');
+        const bytes = await fsp.readFile(target);
+        assert.equal(bytes.length, ctx.manifest.artifact.size);
+        assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), ctx.manifest.artifact.sha256);
+      }
+    } finally { await ctx.restore(); }
+  });
+}
+
 test('artifact authorization failures are immediate, preserve diagnostics and never launch installation', async () => {
   const waits = [];
   const ctx = await fixture('1.2.12', { download: true, wait: async ms => waits.push(ms),

@@ -232,5 +232,25 @@ with tempfile.TemporaryDirectory(prefix="conversation-git-paths-") as temp:
         chk("delivery inspection retains the 40-file limit",
             bounded.get("ok") and len(bounded.get("files", [])) == 40, bounded)
 
+        run_git(seed, "checkout", "-b", "task/empty-commit", "main")
+        run_git(seed, "commit", "--allow-empty", "-m", "empty candidate")
+        run_git(seed, "push", "origin", "task/empty-commit")
+        empty = runner_scm.inspect_sync({**payload, "branch": "task/empty-commit"})
+        chk("a successful empty diff still retains its pushed commit",
+            empty.get("ok") and len(empty.get("commits", [])) == 1
+            and empty.get("files") == [], empty)
+
+        run_git(seed, "checkout", "--orphan", "task/independent")
+        run_git(seed, "rm", "-rf", ".")
+        (seed / "independent.txt").write_text("separate history\n", encoding="utf-8")
+        run_git(seed, "add", ".")
+        run_git(seed, "commit", "-m", "independent candidate")
+        run_git(seed, "push", "origin", "task/independent")
+        unrelated = runner_scm.inspect_sync({**payload, "branch": "task/independent"})
+        chk("failed branch diff cannot establish a committed delivery",
+            not unrelated.get("ok") and unrelated.get("commits") == []
+            and unrelated.get("files") == [] and unrelated.get("head")
+            and unrelated.get("error"), unrelated)
+
 print(f"\n{ok} passed, {fail} failed")
 raise SystemExit(1 if fail else 0)

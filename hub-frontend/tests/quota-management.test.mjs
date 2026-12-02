@@ -262,6 +262,47 @@ test('member search debounces requests, ignores stale responses and does not upd
   pending[2].resolve({ items: [], total: 50 }); await new Promise(resolve => setImmediate(resolve))
 })
 
+test('refreshing a shrinking member list returns to its last valid filtered page', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const members = Array.from({ length: 101 }, (_, i) => ({
+    id: String(i + 1), username: 'team-' + (i + 1), isActive: true, assignment: { mode: 'inherit' }, quota: {},
+  }))
+  let total = members.length
+  const calls = []
+  const api = { quotaMembers: async args => {
+    calls.push(args)
+    return { total, items: members.slice(0, total).slice(args.offset, args.offset + args.limit) }
+  } }
+  const page = await createComponentHarness(new URL('../src/screens/QuotaMembers.jsx', import.meta.url), {
+    props: { config, revision: 0 }, dependencies: {
+      '../api.js': { api }, '../FilterControls.jsx': { FilterSelect: 'FilterSelect' }, '../ui.jsx': { Icon: 'Icon' },
+      './QuotaEditors.jsx': { MemberEditor: 'MemberEditor' }, './quota-model.js': model,
+    },
+  })
+  t.after(() => page.unmount())
+  const settle = async () => { t.mock.timers.tick(250); await page.flush() }
+  const next = () => page.nodes(node => node.props['aria-label'] === '下一页')[0]
+  const refresh = () => page.act(() => page.nodes(node => node.type === 'button' && node.props.children?.[1] === '刷新')[0].props.onClick())
+  page.render()
+  page.act(() => page.nodes(node => node.type === 'input')[0].props.onChange({ target: { value: 'team' } }))
+  await settle()
+  page.act(next().props.onClick); await settle()
+  page.act(next().props.onClick); await settle()
+  assert.equal(calls.at(-1).offset, 100)
+
+  total = 60
+  refresh(); await settle(); await settle()
+  assert.deepEqual(calls.at(-1), { q: 'team', limit: 50, offset: 50, isActive: true })
+  assert.equal(page.nodes(node => node.type === 'b' && node.props.children === 'team-60').length, 1)
+  assert.equal(next().props.disabled, true)
+
+  total = 0
+  refresh(); await settle(); await settle()
+  assert.deepEqual(calls.slice(-2).map(call => call.offset), [50, 0])
+  assert.equal(page.nodes(node => node.props['aria-label'] === '上一页')[0].props.disabled, true)
+  assert.equal(page.nodes(node => node.props.children === '没有匹配的成员').length, 1)
+})
+
 test('the member editor rejects invalid caps, saves a zero pause and retains unlimited as null', async () => {
   const calls = []
   const member = { id: 'alice', username: 'alice', displayName: 'Alice', assignment: { revision: 8, mode: 'custom', hasTrial: false, custom: baseAllowance }, quota: { totalLimited: true, limit: 1000, models: [] } }

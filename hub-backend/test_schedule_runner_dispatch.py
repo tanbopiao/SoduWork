@@ -142,6 +142,36 @@ class ScheduleRunnerDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.schedule.note, note)
         self.assertFalse(self.schedule.enabled)
 
+    async def test_manual_recovery_reads_committed_cloud_handoff_after_lost_adapter_ack(self):
+        await self.cloud_target()
+        original = cloud_conversations.create
+
+        async def lose_reply(*args, **kwargs):
+            await original(*args, **kwargs)
+            raise HTTPException(409, "simulated lost adapter acknowledgement")
+
+        body = {"submissionId": "cloud-click", "instanceId": "worker"}
+        with patch.object(task_dispatch, "dispatch", new_callable=AsyncMock,
+                          return_value={"ok": True, "ref": "fixture-ref"}) as dispatch:
+            with patch.object(cloud_conversations, "create", side_effect=lose_reply):
+                with self.assertRaises(HTTPException) as caught:
+                    await personal_schedules.run_my_schedule("schedule", body, self.client, self.session)
+            self.assertEqual(caught.exception.detail["code"], "MANUAL_SUBMISSION_UNCONFIRMED")
+            await self.session.refresh(self.client)
+            result = await personal_schedules.run_my_schedule("schedule", body, self.client, self.session)
+            self.assertEqual(result["submissionState"], "accepted")
+            self.assertNotIn("conversationInput", result)
+            handoff = await self.session.scalar(select(ConversationHandoff))
+            self.assertEqual(result["conversationId"], handoff.transfer_id)
+            with patch.object(task_service, "ai_states", return_value={handoff.task_id: {"executionState": "done"}}):
+                await schedules.reconcile_runs(self.session)
+                await self.session.commit()
+            await self.session.refresh(self.client)
+            stored = await personal_schedules.read_manual_submission("schedule", "cloud-click", self.client, self.session)
+            self.assertEqual(stored["scheduleRunState"], "succeeded")
+            self.assertEqual(stored["scheduleRunId"], result["scheduleRunId"])
+            dispatch.assert_awaited_once()
+
     async def test_cloud_occurrence_creates_valid_handoff_and_retries_without_dispatching_twice(self):
         await self.cloud_target()
         dispatched = []

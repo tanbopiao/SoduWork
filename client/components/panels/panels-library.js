@@ -492,13 +492,19 @@
     const epoch = lifecycleEpoch;
     closeMenus();
     const current = displayName(item);
-    const name = await openNameDialog({
+    const result = await openNameDialog({
       title: '重命名文件', description: '修改资料名称，文件内容不会改变。', label: '文件名称',
       value: current, placeholder: '输入文件名称', confirm: '保存', maxLength: 240,
+      completeFilename: isClientLocal(item) ? '保存完整文件名' : '',
     });
-    if (!name || name === current || epoch !== lifecycleEpoch || state.scope === 'trash' ||
-        !state.items.some(row => row.id === id)) return;
-    await runAction(button, () => global.SoduWorkAPI.updateLibraryItem(id, { title: name }), '重命名失败', '已重命名');
+    if (!result || epoch !== lifecycleEpoch || state.scope === 'trash') return;
+    const row = state.items.find(item => item.id === id);
+    if (!row) return;
+    if (typeof result === 'string') {
+      if (result !== current) await runAction(button, () => global.SoduWorkAPI.updateLibraryItem(id, { title: result }), '重命名失败', '已重命名');
+    } else if (isClientLocal(row) && result.filename !== row.filename) {
+      await runAction(button, () => global.SoduWorkAPI.repairLocalLibraryFilename(id, result.filename), '重命名失败', '已重命名');
+    }
   }
   async function renameFolder(button, id) {
     const folder = state.folders.find(row => String(row.id) === String(id));

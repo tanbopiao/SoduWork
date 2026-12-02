@@ -1,0 +1,12 @@
+{
+  "name": "soduwork-js-quality",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "lint": "npm run lint:files -- \"client/**/*.{cjs,js,jsx,mjs}\" \"hub-frontend/**/*.{cjs,js,jsx,mjs}\"",
+    "lint:files": "cd ../.. && eslint --config tools/js-quality/eslint.config.mjs --max-warnings 0"
+  },
+  "devDependencies": {
+    "eslint": "10.16.0"
+  }
+}

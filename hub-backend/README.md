@@ -475,6 +475,10 @@ Under `/api/v1`, `admin/users`, `admin/orgs`, `admin/roles`, `admin/domains`, `t
 
 `GET /api/v1/admin/ai-schedules/{sid}/runs` returns up to 20 recent runs by default. Pass an integer `limit` from 1 to 200. Values outside this range return HTTP 422.
 
+For a recoverable manual run, generate a new `submissionId` for each deliberate execution. Use 1–128 ASCII letters, digits, dots, underscores or hyphens. The complete ID cannot be `.` or `..`. Send `POST /api/v1/schedules/{sid}/manual-submissions/{submissionId}` from the authenticated device. If the reply is lost, use `GET` on the same URL with the same device and account. The lookup returns the original run ID when one exists. An `absent` response from a supporting Hub permits resubmitting to that same URL. A `pending` receipt can be checked again without starting execution. An `accepted` or `failed` receipt can be inspected in run history. If a pending run stays unresolved, the desktop lets the user review its run ID in history and explicitly allow a separate execution. The next click uses a new ID. The original receipt remains available because the earlier run may still execute.
+
+`POST /api/v1/schedules/{sid}/run` without a submission ID continues to create independent runs. On older Hubs that lack the lookup endpoint, check run history before deliberately starting another execution. The optional `instanceId` identifies a conversation worker and is separate from the submission ID.
+
 Use `GET /api/v1/admin/client-inventory` for an object containing `items`, `total`, `counts`, `page`, `pageSize` and `offset` on every call. Choose `page` and `pageSize` (1–100, default 25), or `offset` and `limit`. Existing callers of `admin/clients` can still request the legacy array or use `paged=1` for an object.
 
 The library uses the same optional limit and offset across folders first, then files. Its existing `folders` and `items` arrays remain separate, and the paginated response includes their combined `total`. Approvals and deliveries accept a positive limit and a zero-based offset.

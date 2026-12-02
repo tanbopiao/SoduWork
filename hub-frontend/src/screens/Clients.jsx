@@ -146,6 +146,11 @@ function DeviceFleet() {
     try {
       const next = await api.clientsPage({ ...filters, page, pageSize: PAGE_SIZE })
       if (seq !== requestSeq.current) return
+      const lastPage = Math.max(1, Math.ceil(next.total / PAGE_SIZE))
+      if (page > lastPage) {
+        setPage(lastPage)
+        return
+      }
       setData({ ...next, filters })
       setError('')
     } catch (e) {

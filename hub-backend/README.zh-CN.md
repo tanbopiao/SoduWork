@@ -376,6 +376,10 @@ AI 代理的图片和视频生成接口按媒体类型接收创作参数，例�
 
 `GET /api/v1/admin/ai-schedules/{sid}/runs` 默认返回最近 20 条运行记录。整数参数 `limit` 可取 1 至 200，越界返回 HTTP 422。
 
+手动运行需要支持恢复时，为每次主动发起的执行生成新的 `submissionId`。编号可包含 1 至 128 个 ASCII 字母、数字、点、下划线或短横线，不能单独使用 `.` 或 `..`。通过已登录设备发送 `POST /api/v1/schedules/{sid}/manual-submissions/{submissionId}`。如果响应丢失，用同一设备和账号向同一地址发送 `GET`。已有记录会返回原运行编号。支持此接口的 Hub 返回 `absent` 时，可以向同一地址重新提交。收到 `pending` 可稍后再查询，查询不会触发执行。收到 `accepted` 或 `failed` 可在执行记录中查看该次运行。如果一直显示待确认，可以先在桌面的执行记录中核对原运行编号，再明确允许独立运行。下次点击才会使用新编号。原运行仍可能执行，其回执可以继续查询。
+
+不带提交编号的 `POST /api/v1/schedules/{sid}/run` 仍会创建独立运行。旧版 Hub 缺少查询接口，用户应先检查执行记录，再决定是否重新运行。可选的 `instanceId` 用于标识会话执行端，与提交编号分别管理。
+
 需要固定响应结构时，使用 `GET /api/v1/admin/client-inventory`。每次响应都包含 `items`、`total`、`counts`、`page`、`pageSize` 和 `offset`。可使用 `page` 和 `pageSize`（1–100，默认 25），或使用 `offset` 和 `limit`。旧的 `admin/clients` 调用仍可获取原有数组，也可通过 `paged=1` 获取对象。
 
 资料库同样支持可选的条数和偏移量，先排列文件夹，再排列文件。返回体保留独立的 `folders` 和 `items` 数组，分页时提供两者合计的 `total`。审批和交付列表接受正整数条数和从 0 开始的偏移量。

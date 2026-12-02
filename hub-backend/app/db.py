@@ -142,6 +142,9 @@ _WANT_COLUMNS = {
         ("setup_state", "VARCHAR(24) DEFAULT 'ready'"),
         ("verified_at", "{ts}"),
     ],
+    "automation_workflow_run": [
+        ("last_polled_at", "{ts}"),
+    ],
     "task": [
         ("priority", "VARCHAR(16) DEFAULT 'normal'"),
         ("start_at", "{ts}"),

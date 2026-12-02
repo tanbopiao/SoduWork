@@ -119,6 +119,16 @@ test('失效弹窗上下文不发布状态，飞书计数继续对个人注册�
  assert.equal(f.api.entries().find(row=>row.key==='feishu').connected,true);
 });
 
+test('Feishu recovery leaves a possibly stale Hub registration available for manual management',async()=>{
+ const f=dataFixture(), row={id:'soduwork-feishu-fixture',name:'feishu',enabled:true};
+ const state={ok:true,provider:'feishu',state:'error',added:true,recoveryRequired:true};
+ f.setHandler(key=>Promise.resolve(key==='feishu'?state:{ok:true,provider:key,state:'needs_setup'}));
+ await f.api.load();
+ assert.equal(f.api.ownsRegistration(f.api.entries().find(x=>x.key==='feishu'),row),false);
+ f.api.open('feishu',{});f.actions.onState({provider:'feishu',state:'disconnected',disconnected:true});
+ assert.equal(f.api.ownsRegistration(f.api.entries().find(x=>x.key==='feishu'),row),true);
+});
+
 test('仅安装运行环境而从未授权的平台不计入我的连接',async()=>{
  const f=dataFixture();f.setHandler(key=>Promise.resolve({ok:true,provider:key,state:'needs_auth',installed:true,added:false}));
  await f.api.load();assert.equal(f.api.entries().every(row=>row.installed&&!row.added&&!row.connected),true);

@@ -213,8 +213,23 @@ test('Linux startup recovery retains priority over file delivery and workspace a
 });
 
 for (const platform of ['win32', 'linux']) {
-  test(`${platform} relaunch keeps the desktop overlay as the target while an entry is enabled`, () => {
-    for (const entry of ['dock', 'pet', 'tray']) {
+  test(`${platform} tray-only relaunch restores the workspace without activating the overlay`, () => {
+    for (const overlay of ['normal', 'missing', 'emergency']) {
+      const f = fixture({ platform, overlay });
+      f.preferences.tray = true;
+      f.launch();
+      assert.equal(f.original.minimized, false);
+      assert.equal(f.original.visible, true);
+      assert.equal(f.original.focused, true);
+      assert.equal(f.created.length, 0);
+      assert.deepEqual(f.preferences, { dock: false, pet: false, tray: true });
+      assert.deepEqual(f.errors, []);
+      assert.ok(!f.calls.some(call => ['overlay.create', 'overlay.recover', 'overlay.show', 'overlay.focus'].includes(call)));
+    }
+  });
+
+  test(`${platform} relaunch keeps the desktop overlay as the target while a visible entry is enabled`, () => {
+    for (const entry of ['dock', 'pet']) {
       for (const [overlay, action] of [['normal', 'overlay.focus'], ['missing', 'overlay.create'], ['emergency', 'overlay.recover']]) {
         const f = fixture({ platform, overlay });
         f.preferences[entry] = true;

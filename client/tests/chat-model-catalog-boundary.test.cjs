@@ -58,7 +58,8 @@ function fixture(settings = {}) {
     SoduWorkAPI: { taskStorageKey: () => owner, myModels: () => { const item = deferred(); requests.push(item); return item.promise; } },
     soduWorkAPI: { conversationSession: {
       runtimes: async options => { runtimeCalls.push(options); return settings.runtimes ? settings.runtimes(options) : ({ ok: true, runtimes: [{ id: 'pi', modelMode: 'managed' }, { id: 'qwen', modelMode: 'managed' }, { id: 'codex', modelMode: 'account' }] }); },
-      runtimeModels: async id => { calls.push(id); return { models: [{ id: 'account-choice' }] }; },
+      runtimeModels: async id => { calls.push(id); return settings.runtimeModels
+        ? settings.runtimeModels(id) : { models: [{ id: 'account-choice' }] }; },
       selectModel: async (ref, name) => { selections.push({ ref, name });
         if (settings.selectModel) return settings.selectModel(ref, name);
         return { ok: true, selection: { name, model: { id: name, label: name } } }; },
@@ -98,6 +99,41 @@ for (const id of ['codex']) test('existing ' + id + ' conversations query only t
   await f.open(); assert.deepEqual(f.calls, [id]); assert.equal(f.requests.length, 0);
   assert.match(f.field.innerHTML, /account-choice/);
   assert.doesNotMatch(f.field.innerHTML, /Private choice|Managed choice/);
+});
+
+test('a custom account-mode agent with an unreadable catalog keeps Send available', async () => {
+  // Custom ACP agents registered through 接入新底座 are modelMode: 'account', but
+  // nativeModelCatalog.list() only reads Codex's cache, so their directory is
+  // permanently empty. The agent still answers with its own default model, so an
+  // empty account catalog must not block the composer the way a managed one does.
+  const f = fixture({
+    runtimes: () => ({ ok: true, runtimes: [{ id: 'custom-cursor', modelMode: 'account' }] }),
+    runtimeModels: () => ({ ok: true, adapterId: 'custom-cursor', source: '', models: [] }),
+  });
+  f.state.adapterId = 'custom-cursor'; f.state.model = null; f.state.selection = { name: '' };
+  f.controls.render(); await tick();
+  assert.equal(f.controls.modelCatalogState().status, 'empty');
+  assert.equal(f.controls.modelCatalogState().blocked, false, 'an unreadable account catalog is not a missing model');
+  assert.equal(await f.controls.waitForAccess(), true);
+});
+
+test('a custom account-mode agent still releases Send after a cancelled turn resets the choice', async () => {
+  // The reported flow: send a task, cancel it while queued, then the runtime
+  // clears the model selection. With no selectable model and an empty catalog,
+  // the composer must not enter a state where the next message cannot be sent.
+  const f = fixture({
+    runtimes: () => ({ ok: true, runtimes: [{ id: 'custom-cursor', modelMode: 'account' }] }),
+    runtimeModels: () => ({ ok: true, adapterId: 'custom-cursor', source: '', models: [] }),
+  });
+  f.state.adapterId = 'custom-cursor';
+  f.state.selection = { name: 'agy-legacy-default', model: { id: 'agy-legacy-default' } };
+  const opened = f.open(); await tick(); await opened;
+  assert.equal(f.controls.modelCatalogState().blocked, false);
+  f.state.selection = { name: '' }; f.state.model = null; f.controls.render(); await tick();
+  f.changed(); await tick(); // the runtime pushes a model-change after the cancelled turn
+  assert.equal(f.controls.modelCatalogState().status, 'empty');
+  assert.equal(f.controls.modelCatalogState().blocked, false);
+  assert.equal(await f.controls.waitForAccess(), true);
 });
 
 test('late existing-chat model catalogs cannot overwrite a newer directory or another account', async () => {

@@ -1,4 +1,5 @@
 """Read-only preview behavior through the authenticated library HTTP API."""
+import csv
 import hashlib
 import io
 from unittest.mock import patch
@@ -139,6 +140,29 @@ class LibraryPreviewTests(LibraryHttpTestCase):
         self.assertEqual(saved.status_code, 200, saved.text)
         source = await self.preview(item)
         self.assertEqual(source.json()["content"].splitlines(), ['Name,Value', '"a,b",2'])
+
+    async def test_csv_field_over_editor_limit_remains_downloadable(self):
+        original = b"x" * (csv.field_size_limit() + 1)
+        item = await self.upload("large-cell.csv", original, "text/csv")
+        path = f"/items/{item['id']}"
+        editor = await self.request("GET", path + "/content")
+        self.assertEqual(editor.status_code, 415, editor.text[:200])
+        self.assertIn("CSV", editor.json()["detail"])
+        download = await self.request("GET", path + "/download")
+        self.assertEqual(download.content, original)
+
+    async def test_invalid_csv_edit_can_be_corrected_after_rejection(self):
+        original = b'name,note\r\nAlice,original\r\n'
+        item = await self.upload("notes.csv", original, "text/csv")
+        path = f"/items/{item['id']}"
+        response = await self.request("PATCH", path, json={"content": 'name\tnote\nAlice\t"unfinished'})
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertIn("CSV", response.json()["detail"])
+        self.assertEqual((await self.request("GET", path + "/download")).content, original)
+        retry = await self.request("PATCH", path, json={"content": 'name\tnote\nAlice\t"two\nlines"'})
+        self.assertEqual(retry.status_code, 200, retry.text)
+        self.assertEqual((await self.request("GET", path + "/download")).content,
+                         b'name,note\r\nAlice,"two\nlines"\r\n')
 
     async def test_long_text_is_labeled_partial_and_original_remains_downloadable(self):
         original = ("x" * (2 * 1024 * 1024) + "END").encode()

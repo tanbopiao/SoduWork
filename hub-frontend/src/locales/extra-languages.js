@@ -20,6 +20,7 @@ import { ja as quotaJa, ko as quotaKo } from './quota-management.js'
 import { ja as accessCatalogJa, ko as accessCatalogKo } from './access-catalog.js'
 import { ja as operationsJa, ko as operationsKo } from './operations-overview.js'
 const ja = {
+  '多语言更新内容暂时无法加载。': '現在、各言語のリリースノートを読み込めません。',
   '配对设备': '端末をペアリング',
   '配对并激活': 'ペアリングして有効化',
   '设备配对码': '端末のペアリングコード',
@@ -91,6 +92,7 @@ const ja = {
 };
 
 const ko = {
+  '多语言更新内容暂时无法加载。': '현재 다국어 릴리스 노트를 불러올 수 없습니다.',
   '配对设备': '기기 페어링',
   '配对并激活': '페어링 및 활성화',
   '设备配对码': '기기 페어링 코드',

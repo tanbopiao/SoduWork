@@ -9,7 +9,7 @@
       "license": "MIT",
       "source": "https://raw.githubusercontent.com/earendil-works/pi/4a080252f06caf63a525d7873c5d94d3c23887e0/LICENSE",
       "path": "third-party/licenses/pi-LICENSE.txt",
-      "sha256": "0457f5bcec3b3b211605dfb5d1a49042fd638f3686a410fe099c24a25af13c48"
+      "sha256": "4780a6e9d4b2213784027092b8f305d49059728495fab1ddb93f3c6fb8b283c7"
     },
     {
       "id": "entities",
@@ -128,7 +128,7 @@
       "license": "MIT",
       "source": "https://raw.githubusercontent.com/earendil-works/pi/845d6ff1f6643aba440341cce877ce1c43ebbc39/LICENSE",
       "path": "third-party/licenses/pi-LICENSE.txt",
-      "sha256": "0457f5bcec3b3b211605dfb5d1a49042fd638f3686a410fe099c24a25af13c48"
+      "sha256": "4780a6e9d4b2213784027092b8f305d49059728495fab1ddb93f3c6fb8b283c7"
     },
     {
       "id": "codex-hub",
@@ -176,7 +176,7 @@
       "sha256": "23cc68e17992e0b512ae2e80afc5787d7d8e0fbfbdb4fff54ec0245508fa400e"
     }
   ],
-  "piVersion": "1.4.0",
+  "piVersion": "1.7.0",
   "vendored": [
     {
       "name": "diff2html",
@@ -1356,7 +1356,8 @@
   ],
   "locks": [
     "client/package-lock.json",
-    "hub-frontend/package-lock.json"
+    "hub-frontend/package-lock.json",
+    "tools/js-quality/package-lock.json"
   ],
   "reviewedLicenses": [
     "MIT",

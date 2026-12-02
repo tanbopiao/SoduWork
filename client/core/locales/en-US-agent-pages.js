@@ -206,7 +206,6 @@
     /* (没有这个 agent / 这个不用配 / 还没有能用的模型——… / 配好了 are above.) */
     /* ---- client panel extras ---- */
     "重装": "Reinstall",
-    "后端没给作业号": "The server did not return a job id",
     "用的模型：{value1}（走我自己的额度）": "Model in use: {value1} (on my own quota)",
     "用的模型：{value1}（走公司那把）": "Model in use: {value1} (on the company key)",
     "用的模型：{value1}": "Model in use: {value1}",

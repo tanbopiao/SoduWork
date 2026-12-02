@@ -163,7 +163,6 @@
   "🚨 紧急解锁（鼠标穿透）": "🚨 Emergency unlock (click-through)",
   "🔄 强制重载（修复卡死）": "🔄 Force reload",
   "开机自启": "Launch at startup",
-  "退出 SoduWork": "Quit SoduWork",
   "SoduWork 已紧急暂停": "SoduWork paused for recovery",
   "原因：启动就绪超时（渲染进程可能启动失败）。点击托盘图标可恢复。": "The desktop overlay did not finish starting in time. Click the SoduWork tray icon to reload it.",
   "原因：桌面组件区域未完成初始化。点击托盘图标可恢复。": "The desktop overlay started, but its clickable area was not ready in time. Click the SoduWork tray icon to reload it.",

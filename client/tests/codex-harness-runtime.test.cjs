@@ -104,6 +104,49 @@ test('conversation IPC exposes only safe model metadata and guards optional cont
   assert.match(source, /typeof s\.disableGoal === 'function'/);
 });
 
+test('Runner detection retries an explicitly busy probe without reporting a missing runtime', async () => {
+  const busy = { ok: false, code: 'RUNNER_RPC_BUSY', retryable: true, uncertain: false };
+  for (const [id, first, retry] of [
+    ['codex', busy, true],
+    ['qwen', busy, true],
+    ['codex', { ...busy, uncertain: true }, false],
+    ['codex', { ...busy, retryable: false }, false],
+    ['codex', { ...busy, code: 'RUNNER_STOPPED' }, false],
+  ]) {
+    const calls = [];
+    const adapter = createRunnerRuntimeAdapter({ runtimeSpec: runtimeCatalog.runtime(id),
+      runnerRuntime: { async rpc(op, packet, timeout) {
+        calls.push({ op, packet, timeout });
+        return calls.length === 1 ? first : { ok: true, data: { installed: true, state: 'ready' } };
+      } },
+    });
+    const result = await adapter.detect();
+    assert.equal(result.state, retry ? 'ready' : 'error');
+    assert.equal(result.ok, retry);
+    assert.equal(calls.length, retry ? 2 : 1);
+    for (const call of calls) {
+      assert.equal(call.op, 'runtime.detect');
+      assert.deepEqual(call.packet, { key: id });
+    }
+    if (retry) assert.ok(calls[1].timeout < calls[0].timeout);
+  }
+});
+
+test('a persistently busy Runner returns a probe error after bounded retries', async () => {
+  let attempts = 0;
+  const adapter = createRunnerRuntimeAdapter({ runtimeSpec: runtimeCatalog.runtime('codex'),
+    runnerRuntime: { async rpc(op) {
+      assert.equal(op, 'runtime.detect');
+      attempts++;
+      return { ok: false, code: 'RUNNER_RPC_BUSY', retryable: true, uncertain: false };
+    } },
+  });
+  const result = await adapter.detect();
+  assert.equal(attempts, 5);
+  assert.equal(result.ok, false);
+  assert.equal(result.state, 'error');
+});
+
 test('Runner substrate is selectable only when installation and authentication are ready', async () => {
   const states = [
     [{ installed: true, state: 'ready', version: '1.2.3', bin: 'agent.exe' }, true],

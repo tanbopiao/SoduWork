@@ -26,3 +26,28 @@ test('draft, archive and install IPC validate packages without running first-scr
   await assert.rejects(()=>handlers['personal-plugin-create']({},tampered),/校验不一致/);
   assert.equal(fs.existsSync(path.join(app.getPath(),'diagnostics','app-preflight')),false);
 });
+
+test('native preflight preserves both the input write error and a cleanup error',async t=>{
+  const writeFile=fs.writeFileSync,remove=fs.rmSync;
+  const writeError=new Error('fixture input write failed'),cleanupError=new Error('fixture cleanup failed');
+  let fixture;
+  t.after(()=>{if(fixture)remove(fixture,{recursive:true,force:true});});
+  t.mock.method(fs,'writeFileSync',(file,...args)=>{
+    if(typeof file==='string'&&path.basename(file)==='candidate.json'&&path.basename(path.dirname(file)).startsWith('soduwork-app-preflight-')){
+      fixture=path.dirname(file);
+      throw writeError;
+    }
+    return writeFile(file,...args);
+  });
+  t.mock.method(fs,'rmSync',(file,...args)=>{
+    if(file===fixture)throw cleanupError;
+    return remove(file,...args);
+  });
+  const app={getPath:()=>os.tmpdir()};
+  const body={template:'app',key:'fixture-write-error',ui:{contributions:[{slot:'workspace.navigation',source:{type:'package'}}]}};
+  await assert.rejects(probe.run(app,body),error=>{
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors,[writeError,cleanupError]);
+    return true;
+  });
+});

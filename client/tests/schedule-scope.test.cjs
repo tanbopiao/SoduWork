@@ -68,7 +68,7 @@ test('late old-identity run history cannot reappear in the current account', asy
 test('late run submission cannot fetch history or reopen a drawer in another account', async () => {
   const f = fixture(), pending = deferred();
   f.run('_schRows = [{id:"old", title:"Old account work"}]');
-  f.c.SoduWorkAPI.runSchedule = () => pending.promise;
+  f.c.SoduWorkAPI.submitManualSchedule = () => pending.promise;
   const old = f.c._schAct('run', 'old', { disabled: false, setAttribute() {} });
   f.changeScope(); pending.resolve({ ok: true });
   // A broken implementation issues dependent requests; settle them to expose

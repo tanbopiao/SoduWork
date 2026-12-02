@@ -40,6 +40,7 @@
     const added = previous.added === true || value?.added === true || connected || disconnected ||
       ['preparing','connecting','awaiting_user'].includes(state) || !!value?.account;
     const next = {state,connected,added,disconnected,installed:value?.installed ?? previous.installed ?? false,
+      recoveryRequired:value?.recoveryRequired === true,
       checkedAt:String(value?.checkedAt ?? previous.checkedAt ?? '').slice(0,100),
       account:disconnected?'':String(value?.account ?? previous.account ?? '').slice(0,200),
       registrationId:String(value?.registrationId ?? previous.registrationId ?? '').slice(0,36),
@@ -84,7 +85,8 @@
     });
   }
   function ownsRegistration(entry,row) {
-    return entry?.key === 'feishu' && (entry.registrationId ? row.id === entry.registrationId : String(row.id).startsWith('soduwork-feishu-'));
+    return entry?.key === 'feishu' && !entry.recoveryRequired &&
+      (entry.registrationId ? row.id === entry.registrationId : String(row.id).startsWith('soduwork-feishu-'));
   }
   function connectedCount(mcp) {
     return entries().filter(x => x.connected && !(x.key === 'feishu' &&
@@ -106,7 +108,7 @@
         const node=root.querySelector('[data-platform-account="'+row.key+'"]');
         if (!node) continue;
         node.querySelector('[data-platform-state]').textContent=labels[row.state]||'尚未验证';
-        node.querySelector('button').textContent=row.connected?'管理连接':row.disconnected?'重新连接':'连接账号';
+        node.querySelector('button').textContent=row.connected||row.recoveryRequired?'管理连接':row.disconnected?'重新连接':'连接账号';
       }
       ctx.onChanged?.();
     }

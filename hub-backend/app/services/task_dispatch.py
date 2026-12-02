@@ -39,7 +39,7 @@ async def _active_workflow(session, tid):
     ).order_by(WorkflowRun.created_at.desc()).limit(1))).scalar_one_or_none()
 
 
-async def dispatch(tid, body, client, session, *, actor=None, handoff_claim=None):
+async def dispatch(tid, body, client, session, *, actor=None, handoff_claim=None, stable_dispatch_id=""):
     import asyncio as _aio
 
     from ..services import (
@@ -227,7 +227,7 @@ async def dispatch(tid, body, client, session, *, actor=None, handoff_claim=None
         t.work_routing = routing
     attempt_id = await dispatch_attempts.start(
         session, tid, who, aid, atype, str(body.get("model") or ""),
-        stable_id=conversation_handoffs.dispatch_id(handoff) if handoff else "")
+        stable_id=conversation_handoffs.dispatch_id(handoff) if handoff else stable_dispatch_id)
     picked = None
 
     async def _fail(stage: str, message, status: int = 502,

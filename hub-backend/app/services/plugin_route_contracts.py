@@ -23,7 +23,8 @@ def valid_agent_kind(value) -> bool:
 def normalize(config: dict | None, node_key: str) -> dict:
     """Validate one AI node without binding a portable package to infrastructure."""
     clean = dict(config or {})
-    nested = clean.get("execution") if isinstance(clean.get("execution"), dict) else {}
+    execution = clean.get("execution")
+    nested = execution if isinstance(execution, dict) else {}
     concrete = sorted(_CONCRETE_FIELDS.intersection(clean) | _CONCRETE_FIELDS.intersection(nested))
     if concrete:
         raise ValueError(f"节点 {node_key} 不能绑定具体机器：{'、'.join(concrete)}")

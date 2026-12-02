@@ -54,7 +54,6 @@ async function mountScreen(t, name) {
       '../viewport-height.js': { useViewportHeight: () => null },
       '../FilterControls.jsx': { FilterInput: 'FilterInput', FilterSelect: 'FilterSelect' },
       '../ListPager.jsx': 'ListPager',
-      './operations-copy.js': { operationsText: (value) => value },
       './operations-insights-charts.jsx': { UsageTrend: 'UsageTrend' },
       './overview.css': {}, './operations-insights.css': {}, './operations-center.css': {},
     },

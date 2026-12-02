@@ -110,7 +110,7 @@ function _schCardHtml(s) {
       esc(_schCardNext(s)) + '</span>' +
       (s.lastRunAt ? '<span class="sch-i-last">上次 ' + esc(_schLocal(s.lastRunAt)) + esc(retry) + '</span>' : '') +
     '</span><span class="sch-i-ops" role="group" aria-label="自动化操作">' +
-      _schActionButton('run', '立刻跑一次') + _schActionButton('runs', '执行记录') +
+      _schActionButton('run', '立刻跑一次', s.id) + _schActionButton('runs', '执行记录') +
       _schActionButton('edit', '编辑自动化') + _schActionButton('del', '删除自动化') + '</span></div></article>';
 }
 

@@ -34,3 +34,40 @@ test('device changes and close discard delayed history; hidden views do not poll
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(listeners.size, 0)
 })
+
+test('the device fleet returns to the last available page when polling shrinks the results', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  const requests = []
+  let total = 26
+  const page = await createComponentHarness(new URL('../src/screens/Clients.jsx', import.meta.url), {
+    exportName: 'DeviceFleet', privateExports: ['DeviceFleet'], dependencies: {
+      '../api.js': { can: () => false, api: {
+        clientsPage: async params => {
+          requests.push(params)
+          const items = params.page === 1 ? [{ id: 'remaining-device', name: 'Remaining device' }]
+            : total === 26 ? [{ id: 'last-device', name: 'Last device' }] : []
+          return { items, total, counts: { all: total, online: total } }
+        },
+      } },
+      '../ui.jsx': { Icon: 'Icon' }, '../FilterControls.jsx': { FilterInput: 'input', FilterSelect: 'select' },
+      '../ListPager.jsx': {}, './RunnerBoard.jsx': {}, './ClientAccessPolicy.jsx': {}, './MailSettings.jsx': {},
+      './client-updates.css': {}, './execution-network.css': {}, '../client-appearance.js': appearance,
+    },
+  })
+  t.after(() => page.unmount())
+  page.render()
+  t.mock.timers.tick(260)
+  await page.flush()
+  const pager = () => page.nodes(node => typeof node.props.onChange === 'function' && node.props.total === total)[0]
+  page.act(() => pager().props.onChange(2))
+  await page.flush()
+  assert.match(JSON.stringify(page.render()), /Last device/)
+
+  total = 25
+  t.mock.timers.tick(15000)
+  await page.flush()
+  await page.flush()
+  assert.deepEqual(requests.map(params => params.page), [1, 2, 2, 1])
+  assert.match(JSON.stringify(page.render()), /Remaining device/)
+  assert.equal(pager().props.page, 1)
+})

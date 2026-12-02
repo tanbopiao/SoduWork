@@ -178,6 +178,28 @@ function readManifest(cwd) {
   }
 }
 
+function readTurnManifest(cwd, startedAt, changes) {
+  const capturedAt = changes?.capturedAt;
+  if (!cwd || !changes?.cwd || !changes.turnId || changes.truncated ||
+      !Number.isSafeInteger(startedAt) || startedAt <= 0 || !Number.isSafeInteger(capturedAt) ||
+      capturedAt < startedAt || capturedAt > Date.now()) return null;
+  try {
+    const root = (fs.realpathSync.native || fs.realpathSync)(cwd);
+    if (path.relative(root, changes.cwd)) return null;
+    const filename = path.join(root, MANIFEST_RELATIVE);
+    const before = fs.lstatSync(filename, { bigint: true });
+    const record = require('./metadata-snapshot.cjs').read(root, filename, { maxBytes: 256 * 1024 });
+    // Windows can preserve ctime on rewrites. The journal proves the output
+    // bytes separately, while mtime places this declaration within the turn.
+    const modified = Number(record.stat.mtimeNs / 1000000n);
+    if (record.stat.nlink !== 1n || modified < startedAt || modified > capturedAt ||
+        ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].some(key => before[key] !== record.stat[key])) return null;
+    const manifest = JSON.parse(record.bytes);
+    if (Number(manifest?.schemaVersion) !== SCHEMA_VERSION || !Array.isArray(manifest.deliverables)) return null;
+    return { manifest, root, revision: record.revision };
+  } catch (_) { return null; }
+}
+
 function fromManifest(cwd, files, manifest) {
   const byRel = new Map(
     (files || []).map((file) => [relative(file.relative), file]),
@@ -227,15 +249,18 @@ function fromManifest(cwd, files, manifest) {
   };
 }
 
-function isProcess(file) {
-  const rel = relative(file.relative || file.name);
-  const name = path.basename(rel).toLowerCase();
-  const stem = name.replace(/\.[^.]+$/, '');
-  const inProcessDir = rel
+function isProcessDirectory(file) {
+  return relative(file.relative || file.name)
     .toLowerCase()
     .split('/')
     .slice(0, -1)
     .some((part) => PROCESS_DIRS.has(part));
+}
+
+function isProcess(file) {
+  const rel = relative(file.relative || file.name);
+  const name = path.basename(rel).toLowerCase();
+  const stem = name.replace(/\.[^.]+$/, '');
   const configured = PROCESS_FILES.has(name) ||
     PROCESS_PREFIXES.some((prefix) => {
       return stem === prefix || stem.startsWith(prefix + '.');
@@ -250,7 +275,7 @@ function isProcess(file) {
     /(?:^|[-_.])(?:config|settings|lock|credentials?|secrets?|auth|tokens?|service[-_]account)(?:[-_.]|$)/i.test(stem) ||
     rel.split('/').slice(0, -1).some(part => part.startsWith('.') || /^(?:cache|config|configs|settings)$/i.test(part))
   );
-  return inProcessDir || configured || verificationShot || jsonProcess || isProcessName(stem);
+  return isProcessDirectory(file) || configured || verificationShot || jsonProcess || isProcessName(stem);
 }
 
 function websiteRank(file) {
@@ -394,9 +419,11 @@ module.exports = {
   classify,
   infer,
   readManifest,
+  readTurnManifest,
   instructions,
   _inside: inside,
   _isProcess: isProcess,
+  _isProcessDirectory: isProcessDirectory,
   _kindOf: kindOf,
   _artifactId: artifactId,
 };

@@ -71,7 +71,6 @@ export default {
   '尚无仓库成员记录，开启同步后将读取成员。': 'No repository members recorded yet. Enabling sync reads the member list.',
   '代码源状态没有加载：': 'Could not load source status: ',
   '配置 Issue 同步': 'Configure Issue sync',
-  '请联系管理员同步仓库目录。': 'Ask an administrator to sync the repository catalog.',
   '标签回写异常': 'Label writeback errors',
   '最多显示 20 条异常记录。需人工核对的 Issue，请在 {0} 检查处理标签。': 'Up to 20 error records are shown. For Issues needing manual attention, check the processing label in {0}.',
   '在 {0} 打开 Issue #{1}': 'Open Issue #{1} in {0}',

@@ -37,7 +37,7 @@ Keep downloads from different environments in separate directories. Deployment
 uploads the original installers with signed update manifests to the selected Hub;
 see [the release workflow](../.github/RELEASE.md#on-demand-client-packages).
 
-Local library imports retain extensions and reserve room for duplicate-name counters. To correct a truncated legacy file name, choose **Rename** and enter the complete name, including its extension. Confirmed corrections preserve the item's ID, contents, source and folder. Renaming an ordinary file continues to preserve its extension.
+Local library imports retain extensions and reserve room for duplicate-name counters. To correct a truncated legacy file name, choose **Rename**, enter the complete name including its extension, and select **Save full filename**. Confirmed corrections preserve the item's ID, contents, source and folder. Renaming an ordinary file continues to preserve its extension.
 
 The original extension cannot always be recovered from old metadata, so the client never guesses it or rewrites names automatically. Consult the original file or source before confirming. If the correct name is unknown, export a copy for inspection. Duplicate entries retain independent contents and can be repaired to distinct names. Repairing a name does not convert the file format or allow executables to bypass the system-open restrictions.
 

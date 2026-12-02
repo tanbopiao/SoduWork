@@ -72,6 +72,8 @@ python3 ops/self-host/deploy.py up --no-build
 
 `deployment.json` 内含本实例密码与密钥，仅保存在受限目录，不要提交或发给他人。数据库和业务文件保存在 Docker 命名卷，名称前缀是该文件的 `project`；**配置目录本身不是业务数据备份**。停止服务不删除数据卷，Docker Desktop 的重置/卸载或手动删卷会删除数据。
 
+此启动器使用本实例的 PostgreSQL 数据卷和私有 `deployment.json` 配置。Docker 命令仍可读取 Docker 客户端与代理设置。其他部署的环境变量及 `.env` 文件无法为此实例指定附加数据库。
+
 ## 团队访问与执行环境
 
 Hub 与 PostgreSQL 默认都不会裸露在局域网：Hub 仅映射 `127.0.0.1`，PostgreSQL 不映射主机端口。需要团队使用时，在这台服务器配置自己的 HTTPS 反向代理，将其转发到 `127.0.0.1:18989`，支持 WebSocket 和长时间流式响应。首次初始化时设置公开地址：

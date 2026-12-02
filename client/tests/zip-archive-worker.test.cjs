@@ -74,6 +74,61 @@ test('native folder picker reports a depth failure instead of a successful incom
   assert.equal(result.data, undefined);
 });
 
+test('normalized source path collisions fail before ZIP bytes reach folder sharing',
+  { skip: process.platform === 'win32' }, async t => {
+    const cases = [
+      ['same member', ['a/b.txt', 'a\\b.txt']],
+      ['file before child', ['a', 'a\\b.txt']],
+      ['child before file', ['a/b/c.txt', 'a\\b']],
+      ['directory alias', ['a/b/c.txt', 'a\\b/c.txt']],
+    ];
+    for (const [label, names] of cases) await t.test(label, async () => {
+      const root = fixture(t);
+      for (const [index, name] of names.entries()) {
+        const filename = path.join(root, name);
+        fs.mkdirSync(path.dirname(filename), { recursive: true });
+        fs.writeFileSync(filename, 'distinct source ' + index);
+      }
+      const reject = error => error.code === 'ZIP_PATH_COLLISION' && /rename/i.test(error.message);
+      assert.throws(() => archive.createZip(root), reject, label);
+      await assert.rejects(archive.createZipAsync(root), reject, label);
+      const handler = createPickFolderHandler({ BrowserWindow: { fromWebContents: () => null },
+        dialog: { showOpenDialog: async () => ({ filePaths: [root] }) }, shareArchive: archive });
+      const refused = await handler({ sender: {} });
+      assert.equal(refused.ok, false, label);
+      assert.match(refused.reason, /rename/i);
+      assert.equal(refused.data, undefined, 'an ambiguous archive must not become a selectable attachment');
+      fs.renameSync(path.join(root, names[1]), path.join(root, 'renamed.txt'));
+      const retry = await handler({ sender: {} });
+      assert.equal(retry.ok, true, label + ' can be retried after renaming');
+      assert.equal(retry.files, 2);
+      assert.equal(Buffer.from(retry.data, 'base64').readUInt32LE(0), 0x04034b50);
+    });
+  });
+
+test('unambiguous normalized paths still share complete bytes',
+  { skip: process.platform === 'win32' }, async t => {
+    const root = fixture(t);
+    const contents = [['a/b.txt', 'nested'], ['a\\c.txt', 'literal'], ['报告.txt', 'Unicode report']];
+    for (const [name, text] of contents) {
+      const filename = path.join(root, name);
+      fs.mkdirSync(path.dirname(filename), { recursive: true }); fs.writeFileSync(filename, text);
+    }
+    const sync = archive.createZip(root), worker = await archive.createZipAsync(root);
+    assert.equal(sync.files, contents.length);
+    assert.deepEqual(Buffer.from(worker.base64, 'base64'), sync.data);
+    const { inflateRawSync } = require('node:zlib');
+    const entries = []; let at = 0;
+    while (sync.data.readUInt32LE(at) === 0x04034b50) {
+      const size = sync.data.readUInt32LE(at + 18), length = sync.data.readUInt16LE(at + 26);
+      const begin = at + 30 + length + sync.data.readUInt16LE(at + 28), payload = sync.data.subarray(begin, begin + size);
+      entries.push([sync.data.toString('utf8', at + 30, at + 30 + length),
+        (sync.data.readUInt16LE(at + 8) === 8 ? inflateRawSync(payload) : payload).toString()]);
+      at = begin + size;
+    }
+    assert.deepEqual(new Map(entries), new Map(contents.map(([name, text]) => [name.replace(/\\/g, '/'), text])));
+  });
+
 function controlledPool() {
   const workers = [];
   class Worker extends EventEmitter {

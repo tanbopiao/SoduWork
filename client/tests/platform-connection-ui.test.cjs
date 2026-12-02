@@ -176,6 +176,20 @@ test('disconnect failure reports the local barrier and can retry without claimin
  assert.equal(calls,2);assert.equal(page.get('capPlatformState').dataset.state,'disconnected');
 });
 
+test('Feishu damaged state offers explicit disconnect even when the runtime is missing',async()=>{
+ let disconnected=0,connects=0;
+ const f=fixture({refresh:async key=>status(key,{state:'error',installed:false,recoveryRequired:true}),
+  disconnect:async key=>{disconnected++;return status(key,{state:'disconnected',disconnected:true});},
+  connect:async key=>{connects++;return status(key,{state:'awaiting_user'});}});
+ const page=f.direct('feishu');await tick();
+ assert.equal(page.get('capPlatformDisconnect').hidden,false);
+ assert.equal(page.get('capPlatformStart').disabled,true);
+ await page.get('capPlatformStart').onclick();assert.equal(connects,0);
+ page.get('capPlatformDisconnect').onclick();await page.get('capPlatformDisconnectApply').onclick();
+ assert.equal(disconnected,1);assert.equal(page.get('capPlatformStart').disabled,false);
+ await page.get('capPlatformStart').onclick();assert.equal(connects,1);
+});
+
 test('rapid confirmation sends once and a late disconnect cannot overwrite a replacement modal',async()=>{
  let resolve,calls=0;const f=fixture({refresh:async key=>status(key,{state:'connected',connected:true}),disconnect:key=>{calls++;return new Promise(r=>resolve=r);}});
  const a=f.open('wecom');await tick();a.get('capPlatformDisconnect').onclick();

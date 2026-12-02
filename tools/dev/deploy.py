@@ -12,6 +12,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 from urllib.parse import urlsplit
 
 from .local_environment import ROOT, StartupError
@@ -20,6 +21,20 @@ from .start_local import secure_directory, exclusive
 COMPOSE = ROOT / "ops/self-host/compose.yaml"
 SCHEMA = 1
 SECRET_KEYS = ("databasePassword", "adminPassword", "authSecret", "oauthKey")
+DOCKER_ENV_KEYS = {
+    # Process environment and Docker config discovery across supported platforms.
+    "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC",
+    "HOME", "USER", "LOGNAME", "USERNAME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
+    "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)",
+    "TEMP", "TMP", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR",
+    "XDG_CACHE_HOME", "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE",
+    "DBUS_SESSION_BUS_ADDRESS", "GNUPGHOME", "PASSWORD_STORE_DIR",
+    # Docker client and build options. The selected daemon must still be local.
+    "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS",
+    "DOCKER_TLS_VERIFY", "DOCKER_API_VERSION", "DOCKER_DEFAULT_PLATFORM", "DOCKER_BUILDKIT",
+    "BUILDKIT_PROGRESS",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR",
+}
 
 
 def default_state() -> Path:
@@ -89,11 +104,13 @@ def initialize(state: Path, *, create: bool, port: int | None, origin: str | Non
     return config
 
 
+def docker_environment() -> dict:
+    # Preserve variable spelling for tools that distinguish upper and lower case proxies.
+    return {key: value for key, value in os.environ.items() if key.upper() in DOCKER_ENV_KEYS}
+
+
 def environment(config: dict) -> dict:
-    # Docker client configuration and ordinary network proxy settings are retained.
-    # Compose variables, inherited production DBs and credentials are not accepted.
-    env = {key: value for key, value in os.environ.items()
-           if not key.upper().startswith(("COMPOSE_", "SODUWORK_", "DATABASE_", "AUTH_", "ADMIN_"))}
+    env = docker_environment()
     env.update({"SODUWORK_DB_PASSWORD": config["databasePassword"],
                 "SODUWORK_ADMIN_PASSWORD": config["adminPassword"],
                 "SODUWORK_AUTH_SECRET": config["authSecret"], "SODUWORK_OAUTH_KEY": config["oauthKey"],
@@ -104,25 +121,22 @@ def environment(config: dict) -> dict:
 
 def docker_ready(docker: str) -> None:
     # Do not accidentally operate a remote Docker daemon selected by a developer.
-    endpoint = "" if os.environ.get("DOCKER_CONTEXT") else os.environ.get("DOCKER_HOST", "")
+    env = docker_environment()
+    endpoint = "" if env.get("DOCKER_CONTEXT") else env.get("DOCKER_HOST", "")
     if not endpoint:
         result = subprocess.run([docker, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
-                                text=True, capture_output=True, timeout=20, check=True)
+                                text=True, capture_output=True, timeout=20, check=True, env=env)
         endpoint = result.stdout.strip()
     if not endpoint.startswith(("unix://", "npipe://")):
         raise StartupError("Select a local Docker Engine/Desktop context; this launcher does not deploy to remote Docker hosts.")
-    subprocess.run([docker, "compose", "version"], check=True, timeout=20)
+    subprocess.run([docker, "compose", "version"], check=True, timeout=20, env=env)
     result = subprocess.run([docker, "info", "--format", "{{.OSType}}"],
-                            check=True, timeout=30, text=True, capture_output=True)
+                            check=True, timeout=30, text=True, capture_output=True, env=env)
     if result.stdout.strip() != "linux":
         raise StartupError("Switch Docker Desktop to Linux containers before starting SoduWork.")
 
 
-def compose_command(docker: str, state: Path, config: dict) -> list[str]:
-    # An explicit empty env file prevents the checkout's private .env being read.
-    empty = state / "compose.empty.env"
-    if not empty.exists():
-        empty.write_text("# Values come from this instance's private deployment.json.\n", encoding="utf-8")
+def compose_command(docker: str, empty: Path, config: dict) -> list[str]:
     return [docker, "compose", "--project-name", config["project"], "--env-file", str(empty), "--project-directory", str(COMPOSE.parent), "-f", "-"]
 
 
@@ -147,8 +161,11 @@ def main(argv=None) -> int:
         if not docker:
             raise StartupError("Install Docker Engine/Desktop with Compose v2 first. See ops/self-host/README.md.")
         docker_ready(docker)
-        with exclusive(state):
-            base = compose_command(docker, state, config)
+        with exclusive(state), tempfile.TemporaryDirectory(prefix="compose-", dir=state) as scratch:
+            # A fresh, explicitly empty file excludes both checkout and legacy instance dotenv files.
+            empty = Path(scratch) / "empty.env"
+            empty.touch(exist_ok=False)
+            base = compose_command(docker, empty, config)
             options = {"env": environment(config), "cwd": ROOT, "check": True,
                        "input": COMPOSE.read_text(encoding="utf-8"), "text": True}
             if args.command == "up":

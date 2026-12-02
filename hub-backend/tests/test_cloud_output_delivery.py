@@ -60,6 +60,53 @@ class GitContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("deliveryMode", context)
 
 
+class FrozenCaptureProjectionTests(unittest.TestCase):
+    def test_reserved_capture_is_evidence_even_when_the_original_receipt_says_primary(self):
+        attachment = models.Attachment(
+            id="capture", task_id="task", filename=".soduwork/evidence/preview.png",
+            content_type="image/png", size=1, role="output", evidence_meta={"category": "primary"},
+        )
+
+        self.assertEqual(attachment_to_api(attachment)["category"], "evidence")
+
+    def test_frozen_text_remains_complete_when_a_legacy_capture_moves_to_evidence(self):
+        from app.services import acceptance_summary, delivery_truth
+        capture = {"id": "capture", "name": ".soduwork/evidence/preview.png", "category": "primary"}
+        receipt = {"schemaVersion": "1.0", "primary": [capture], "supporting": [], "files": [capture],
+                   "evidence": [], "problems": [], "complete": True, "text": "Verified answer"}
+        artifact = SimpleNamespace(kind="files", manifest=receipt)
+
+        projected = delivery_truth.artifact_manifest(artifact)
+
+        self.assertEqual(acceptance_summary._files(artifact), [])
+        self.assertTrue(projected["complete"])
+        self.assertEqual(projected["text"], "Verified answer")
+        self.assertEqual(projected["evidence"], [{**capture, "category": "evidence"}])
+        self.assertEqual(receipt["primary"], [capture])
+        self.assertEqual(receipt["evidence"], [])
+
+    def test_frozen_capture_projection_uses_original_completion_and_manual_intent(self):
+        from app.services import delivery_truth
+        capture = {"id": "capture", "name": ".soduwork/evidence/preview.png", "category": "primary"}
+        receipt = {"schemaVersion": "1.0", "primary": [capture], "supporting": [],
+                   "evidence": [], "problems": [], "complete": True}
+        for fields, expected in (
+            ({"manual": True}, True), ({"text": "  "}, False),
+            ({"text": "Verified answer", "complete": False}, False),
+        ):
+            with self.subTest(fields=fields):
+                artifact = SimpleNamespace(kind="files", manifest={**receipt, **fields})
+                self.assertIs(delivery_truth.artifact_manifest(artifact)["complete"], expected)
+
+    def test_unstructured_frozen_manifest_keeps_its_existing_view(self):
+        from app.services import delivery_truth
+        capture = {"id": "capture", "name": ".soduwork/evidence/preview.png", "category": "primary"}
+        receipt = {"schemaVersion": "1.0", "primary": [capture], "supporting": [],
+                   "evidence": [], "problems": ["Unstructured historical error"], "complete": False}
+
+        self.assertEqual(delivery_truth.artifact_manifest(SimpleNamespace(kind="files", manifest=receipt)), receipt)
+
+
 class AttachmentOriginTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.root = tempfile.TemporaryDirectory(prefix="soduwork-cloud-ingest-")

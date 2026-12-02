@@ -48,7 +48,7 @@ test('completed journal recovers a generated file with preserved old mtime witho
   f.write('winter-poem.md', '# Winter poem', 1000);
   const changes = journal.compare(before, await journal.snapshot(f.cwd), {turnId:'turn'});
   f.handle.outputSnapshotAsync = async () => ({
-    ...outputs.withJournal(await outputs.scanAsync(f.cwd, since, since, changes), changes), fileChanges: changes,
+    ...await outputs.scanAsync(f.cwd, since, since, changes), fileChanges: changes,
   });
   const payload = await delivery.capture(f.handle, 'completed');
   assert.deepEqual(payload?.files.map(x => x.name), ['winter-poem.md']);
@@ -60,10 +60,12 @@ test('journal-authorized capture rejects replacement content even when size and 
   const since = Date.now() - 1000, before = await journal.snapshot(f.cwd);
   f.write('report.md', '# First', 1000);
   const changes = journal.compare(before, await journal.snapshot(f.cwd), {turnId:'turn'});
-  f.handle.outputSnapshotAsync = async () => ({
-    ...outputs.withJournal(await outputs.scanAsync(f.cwd, since, since, changes), changes), fileChanges: changes,
-  });
-  f.write('report.md', '# Other', 1000);
+  f.handle.outputSnapshotAsync = async () => {
+    const scanned = await outputs.scanAsync(f.cwd, since, since, changes);
+    assert.equal(scanned.files.length, 1);
+    f.write('report.md', '# Other', 1000);
+    return { ...scanned, fileChanges: changes };
+  };
   await assert.rejects(delivery.capture(f.handle, 'completed'), /变化|更新/);
 });
 

@@ -43,7 +43,7 @@ test('pending execution keeps an icon and accessible busy state; restoring never
 });
 test('repeated execution of an already disabled run button cannot submit again',async()=>{
   const c=context();vm.runInContext('_schRows=[{id:"one"}]',c);
-  c.SoduWorkAPI={runSchedule:()=>{throw Error('must not dispatch')}};
+  c.SoduWorkAPI={submitManualSchedule:()=>{throw Error('must not dispatch')}};
   await c._schAct('run','one',{disabled:true});
 });
 test('enabled automation asks before disabling, while disabled automation enables directly', async () => {
@@ -107,11 +107,71 @@ test('immediate execution opens the automation chat instead of opening run histo
 test('immediate execution does not duplicate a Hub dispatch error prefix', async () => {
   const c = context(), notices = [];
   c.petSay = text => notices.push(text);
-  c.SoduWorkAPI = { runSchedule: async () => { throw Error('没派出去：当前执行设备没有可用的普通会话执行端'); } };
+  const detail = '没派出去：当前执行设备没有可用的普通会话执行端';
+  c.SoduWorkAPI = { submitManualSchedule: async () => { throw Object.assign(Error(detail), {status:502,detail,manualOutcome:'rejected'}); } };
   vm.runInContext('_schRows=[{id:"one",title:"获取天气"}]', c);
   const button = { disabled: false, isConnected: true, setAttribute() {}, removeAttribute() {} };
   await c._schAct('run', 'one', button);
   assert.deepEqual(notices, ['没派出去：当前执行设备没有可用的普通会话执行端']);
+});
+test('uncertain manual-run responses ask the user to check history without retrying dispatch', async () => {
+  for (const error of [new TypeError('Failed to fetch'), Object.assign(Error('Request timed out'), {name:'TimeoutError'}),
+    Object.assign(Error('invalid JSON'), {code:'BAD_JSON',status:0}),
+    ...[408,499,500,502,503,504].map(status => Object.assign(Error('HTTP '+status), {status})),
+    Error('没派出去：an unverified transport message')]) {
+    const c=context(),notices=[];let requests=0;
+    c.petSay=text=>notices.push(text);
+    c.SoduWorkAPI={submitManualSchedule:async()=>{requests++;throw error;}};
+    vm.runInContext('_schRows=[{id:"one",title:"Daily report"}]',c);
+    const button={disabled:false,isConnected:true,setAttribute(){},removeAttribute(){}};
+    await c._schAct('run','one',button);
+    assert.deepEqual(notices,['执行结果未确认，请先查看执行记录，避免重复执行。']);
+    assert.equal(requests,1,'an uncertain result must not trigger another POST');
+    assert.equal(button.disabled,false,'the user can explicitly recover the submission');
+  }
+});
+test('definite manual-run rejections keep their original actionable detail', async () => {
+  for (const status of [400,401,403,404,409,413,422,429]) {
+    const c=context(),notices=[],detail='This request was rejected';
+    c.petSay=text=>notices.push(text);
+    c.SoduWorkAPI={submitManualSchedule:async()=>{throw Object.assign(Error(detail),{status,detail,manualOutcome:'rejected'});}};
+    vm.runInContext('_schRows=[{id:"one",title:"Daily report"}]',c);
+    await c._schAct('run','one',{disabled:false,setAttribute(){}});
+    assert.deepEqual(notices,['没派出去：'+detail]);
+  }
+});
+test('an unknown old-account run result cannot notify the replacement account', async () => {
+  const c=context(),notices=[];let reject;
+  c.petSay=text=>notices.push(text);
+  c.SoduWorkAPI={submitManualSchedule:()=>new Promise((_,no)=>{reject=no;})};
+  vm.runInContext('_schRows=[{id:"one"}]',c);
+  const pending=c._schAct('run','one',{disabled:false,setAttribute(){}});
+  vm.runInContext('_schScope++',c);reject(new TypeError('Failed to fetch'));await pending;
+  assert.deepEqual(notices,[]);
+});
+test('history presents the durable pending run and only a separate confirmation allows an independent run', async () => {
+  const c = context(), calls = [];
+  vm.runInContext(runs, c);
+  c.window.SoduWorkAPI = c.SoduWorkAPI = {
+    manualScheduleSubmission: () => ({ submissionId: 'original', runId: 'durable-run' }),
+    reviewedManualScheduleSubmissions: () => [],
+    allowNewManualSubmission: async (...args) => { calls.push(args); },
+  };
+  const button = { addEventListener(_, fn) { this.click = fn; }, getAttribute: () => 'original' };
+  const content = { querySelectorAll: () => [], querySelector: selector => selector === '[data-submission-reviewed]' ? button : null };
+  const layer = { classList: { add() {} }, setAttribute() {} };
+  c.document = { getElementById: id => id === 'schRunLayer' ? layer : content, querySelectorAll: () => [] };
+  c._renderSchPanel = () => {};
+  vm.runInContext('_schRunOpen="s";_schRunRows.s=[]', c);
+  assert.doesNotMatch(c._schRunDrawerHtml('s'), /data-submission-reviewed/);
+  vm.runInContext('_schReviewedHistoryId="original"', c);
+  c._schRenderRunDrawer(false);
+  assert.match(content.innerHTML, /原运行仍可能执行。/);
+  assert.match(content.innerHTML, /durable-run/);
+  let confirm = false;
+  c.window.SoduWorkConfirmDialog = { open: async options => { assert.match(options.message, /durable-run/); return confirm; } };
+  await button.click(); assert.deepEqual(calls, []);
+  confirm = true; await button.click(); assert.deepEqual(calls, [['s', 'original']]);
 });
 test('run entries open the ordinary automation conversation without task binding', async () => {
   const c={globalThis:null,closeSchedulePanel(){c.closed=true;},WorkspaceHost:{open:(...args)=>{c.opened=args;return true;}}};
@@ -272,7 +332,7 @@ test('standalone run entries use the shared chat bridge when WorkspaceHost is ab
 
 function directRunFixture({ send, acknowledge } = {}) {
   const acks = [], timers = new Map(), events = new Map(); let sequence = 0, listener = null, removed = 0;
-  const c = { _schScope: 0,
+  const c = { _schScope: 0, SoduWorkManualSubmissions: require('../core/manual-schedule-submissions'),
     addEventListener: (name, listener) => events.set(name, listener),
     removeEventListener: name => events.delete(name),
     setTimeout: (fn, delay) => { const id = ++sequence; timers.set(id, { fn, delay }); return id; },
@@ -290,8 +350,8 @@ function directRunFixture({ send, acknowledge } = {}) {
   vm.createContext(c); vm.runInContext(runs, c);
   return { c, acks, timers, events, removed: () => removed,
     event: value => listener?.(value),
-    start: () => c._schLaunchDirectConversation({ scheduleRunId: 'run', instanceId: 'ui',
-      conversationInput: { text: 'run once' } }, 0),
+    start: (extras = {}) => c._schLaunchDirectConversation({ scheduleRunId: 'run', instanceId: 'ui', ...extras,
+      conversationInput: { runId: 'run', text: 'run once' } }, 0),
     tick: async () => { const [id, task] = timers.entries().next().value; timers.delete(id); await task.fn(); },
   };
 }
@@ -355,6 +415,47 @@ test('a terminal dispatch receipt prevents starting a renderer conversation turn
   const f = directRunFixture({ acknowledge: () => ({ ok: true, state: 'failed' }), send: async () => { sends++; return { ok: true }; } });
   assert.equal(await f.start(), false);
   assert.equal(sends, 0); assert.equal(f.timers.size, 0);
+});
+
+test('keyed renderer sends only after the Hub commits the exact run, worker and chat binding', async () => {
+  const valid = { ok: true, state: 'starting', scheduleRunId: 'run', instanceId: 'ui', conversationId: 'chat' };
+  for (const ack of [null, {}, { ...valid, ok: false }, { ...valid, state: 'failed' }, { ...valid, terminal: true },
+    { ...valid, busy: true }, { ...valid, observeOnly: true }, { ...valid, scheduleRunId: 'other' },
+    { ...valid, instanceId: 'replacement' }, { ...valid, conversationId: 'old-chat' }, new Error('lost starting ack'), valid]) {
+    let sends = 0;
+    const f = directRunFixture({ acknowledge: body => {
+      if (body.state !== 'starting') return { ok: true, state: body.state };
+      if (ack instanceof Error) throw ack;
+      return ack;
+    }, send: async () => { sends++; return { ok: true }; } });
+    assert.equal(await f.start({ submissionId: 'submission' }), ack === valid);
+    assert.equal(sends, ack === valid ? 1 : 0);
+    if (ack !== valid) {
+      assert.deepEqual(f.acks.map(item => item.state), ['starting']);
+      assert.equal(f.timers.size, 0); assert.equal(f.events.size, 0);
+    }
+  }
+});
+
+test('renderer reconfirms only a lost starting reply, once, with the identical worker and chat', async () => {
+  const valid = { ok: true, state: 'starting', scheduleRunId: 'run', instanceId: 'ui', conversationId: 'chat' };
+  const loss = new TypeError('Failed to fetch'), unreadable = Object.assign(Error(), { code: 'ACK_RESPONSE_LOST' });
+  for (const [replies, expectedCalls, sent] of [
+    [[loss, valid], 2, 1], [[unreadable, valid], 2, 1], [[loss, loss], 2, 0],
+    [[Object.assign(Error(), { status: 409 }), valid], 1, 0],
+    [[{ ...valid, state: 'failed' }, valid], 1, 0], [[{ ...valid, conversationId: 'wrong' }, valid], 1, 0],
+  ]) {
+    let confirmations = 0, sends = 0;
+    const f = directRunFixture({ acknowledge: body => {
+      if (body.state !== 'starting') return { ok: true, state: body.state };
+      const reply = replies[confirmations++];
+      if (reply instanceof Error) throw reply;
+      return reply;
+    }, send: async () => { sends++; return { ok: true }; } });
+    await f.start({ submissionId: 'submission' });
+    assert.equal(confirmations, expectedCalls); assert.equal(sends, sent);
+    if (expectedCalls === 2) assert.deepEqual(f.acks[0], f.acks[1]);
+  }
 });
 
 test('automation run history exposes only the four user-facing states', () => {

@@ -309,7 +309,12 @@ def branch_commits(server_dir: str, branch: str, target: str,
     code2, out2 = _git(server_dir, "diff", "--no-ext-diff", "--name-only", "-z",
                        f"origin/{target}...origin/{branch}",
                        git_creds=git_creds, ref=ref, raw_output=True)
-    files = [x for x in out2.split("\0") if x][:40] if code2 == 0 else []
+    if code2 != 0:
+        return {
+            "ok": False, "error": "读取分支差异失败：" + out2[-400:],
+            "commits": [], "files": [], "head": head.strip(),
+        }
+    files = [x for x in out2.split("\0") if x][:40]
     return {
         "ok": True,
         "commits": commits,

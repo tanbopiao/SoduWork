@@ -100,7 +100,7 @@ test('signed image downloads and cache hits must decode before publication', asy
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mPw01oLAAHvASadyK5SAAAAAElFTkSuQmCC', 'base64');
   const corrupt = Buffer.from(png); corrupt[42] ^= 1;
-  const artifact = { kind: 'image', attachmentId: 'image-12345678', mimeType: 'image/png',
+  const artifact = { kind: 'image', attachmentId: 'image-12345678', mimeType: 'image/PNG',
     filename: 'cover.png', url: '/api/v1/attachments/image-12345678?ticket=short-lived', size: png.length };
   let downloads = 0, body = corrupt;
   const materialize = () => media.materialize(artifact, { hub: 'https://hub.test' }, cwd, async () => {
@@ -112,7 +112,9 @@ test('signed image downloads and cache hits must decode before publication', asy
   body = png;
   const first = await materialize();
   assert.deepEqual(fs.readFileSync(first.path), png);
-  assert.equal((await materialize()).path, first.path);
+  const cached = await materialize();
+  assert.equal(cached.path, first.path);
+  assert.equal(cached.mimeType, 'image/png');
   assert.equal(downloads, 2);
   fs.writeFileSync(first.path, corrupt);
   const recovered = await materialize();

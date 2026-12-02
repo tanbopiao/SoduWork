@@ -246,7 +246,6 @@
     "团队协作 · 业务系统 · 在线客服": "Team collaboration \u00b7 Business systems \u00b7 Customer support",
     "适合云端，数据上云": "For cloud use \u00b7 Data stored in the cloud",
     '即用': 'App',
-    '创建即用': 'Create app',
     '取消并关闭': 'Cancel and close',
     '即用类型': 'App type',
     '换个关键词，或浏览下方的市场即用。': 'Try another keyword, or browse the apps from the marketplace below.',

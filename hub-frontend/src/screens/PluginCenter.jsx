@@ -559,7 +559,7 @@ export default function PluginCenter({ setupContext, onNavigate }) {
             publisher: setPublisherCandidate,
             recommendationOpenChanged: setRecommendationOpen,
             catalogPolicyChanged: (policy) => {
-              setDetail((old) => old ? { ...old, catalogPolicy: policy } : old)
+              setDetail((old) => old?.id === selected ? { ...old, catalogPolicy: policy } : old)
               setData((old) => (old || []).map((item) =>
                 item.id === selected ? { ...item, catalogPolicy: policy } : item))
             },

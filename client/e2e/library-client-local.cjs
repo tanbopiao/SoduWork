@@ -373,8 +373,14 @@ if (typeof electron === 'string') {
     assert.equal(sha(await readBytes(legacy.id)), sha(legacyBytes));
     report.cases.push('The original menu is preserved in list and grid, and cancelling Rename preserves the legacy filename and exact bytes');
 
-    await openRename(); await nativeEnter('[data-library-folder-name]', 'recovered-report.pdf');
+    await openRename(); await nativeEnter('[data-library-folder-name]', 'short');
     await nativeClick('.library-folder-editor-save');
+    await until(`document.querySelector('[data-library-file-preview="${legacy.id}"]')?.textContent.includes('short.p') && !document.querySelector('.library-folder-dialog')`);
+    const shortened = (await listLocal()).items.find(row => row.id === legacy.id);
+    assert.equal(shortened.filename, 'short.p'); assert.equal(shortened.filenameIssue, undefined);
+    assert.equal(sha(await readBytes(legacy.id)), sha(legacyBytes));
+    await openRename(); await nativeEnter('[data-library-folder-name]', 'recovered-report.pdf');
+    await nativeClick('[data-library-complete-filename]');
     await until(`document.querySelector('[data-library-file-preview="${legacy.id}"]')?.textContent.includes('recovered-report.pdf') && !document.querySelector('.library-folder-dialog')`);
     const repaired = (await listLocal()).items.find(row => row.id === legacy.id);
     assert.equal(repaired.filename, 'recovered-report.pdf'); assert.equal(repaired.title, 'recovered-report.pdf');
@@ -385,7 +391,7 @@ if (typeof electron === 'string') {
     assert.equal(path.basename(repairedIndex._object), 'recovered-report.pdf');
     assert.equal(sha(fs.readFileSync(path.join(storageRoot, repairedIndex._object))), sha(legacyBytes));
     assert.equal(fs.existsSync(legacyObject), false);
-    report.cases.push('The original Rename dialog crosses production API/preload/IPC and changes a truncated .p to the explicit .pdf, retaining ID, history metadata and bytes on disk');
+    report.cases.push('Save full filename in Rename repairs a shortened legacy .p through production API/preload/IPC, retaining ID, history metadata and bytes on disk');
 
     await nativeClick(`[data-library-menu-toggle="item-${legacy.id}"]`);
     await nativeClick(`[data-library-rename="${legacy.id}"]`);

@@ -85,12 +85,12 @@
    $('capPlatformCode').hidden=!current.userCode;
    $('capPlatformCancel').hidden=!['connecting','awaiting_user'].includes(current.state);
    $('capPlatformCancel').disabled=busy||confirming;
-   $('capPlatformDisconnect').hidden=!api().disconnect||activeStates.includes(current.state)||(!current.installed&&!current.disconnected)||(current.disconnected&&current.state!=='error')||confirming;
+   $('capPlatformDisconnect').hidden=!api().disconnect||activeStates.includes(current.state)||(!current.installed&&!current.disconnected&&!current.recoveryRequired)||(current.disconnected&&current.state!=='error')||confirming;
    $('capPlatformDisconnect').disabled=busy;
    $('capPlatformDisconnectConfirm').hidden=!confirming;
    $('capPlatformKeep').disabled=busy;
    $('capPlatformDisconnectApply').disabled=busy;
-   $('capPlatformStart').disabled=busy||confirming||activeStates.includes(current.state);
+   $('capPlatformStart').disabled=busy||confirming||activeStates.includes(current.state)||current.recoveryRequired===true;
    $('capPlatformStart').textContent=current.connected?'重新授权':current.disconnected?'重新连接':key==='feishu'?'扫码连接':'连接账号';
    $('capPlatformAuthOpen').textContent=key==='feishu'?(current.phase==='app_registration'?'前往飞书扫码创建应用':'前往飞书扫码授权'):'打开'+platform.label+'官方授权页';
    $('capPlatformCheck').disabled=busy||confirming;
@@ -125,7 +125,7 @@
    finally{busy=false;if(live()){render(current);schedule();}}
   }
   $('capPlatformClose').onclick=()=>{stopped=true;if(timer)clearTimeout(timer);ctx.closeModal();notify();};
-  $('capPlatformStart').onclick=()=>{if(confirming)return;return perform(async()=>{
+  $('capPlatformStart').onclick=()=>{if(confirming||current.recoveryRequired)return;return perform(async()=>{
    if(!current.installed){$('capPlatformState').textContent='正在准备官方运行环境，首次可能需要几分钟…';const value=await invoke('prepare');if(!live())return;render(value);}
    const value=await invoke('connect',{});
    if(live()){render(value);remember(item,key,value);notify();}

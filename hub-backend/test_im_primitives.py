@@ -19,7 +19,7 @@ from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from alembic.script import ScriptDirectory
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 from sqlalchemy import create_engine, inspect
 
 from app import im_models
@@ -30,6 +30,15 @@ from app.services.im_ingress import text_chunks
 
 
 class IMPrimitiveTests(unittest.TestCase):
+    def test_webhook_openapi_operation_ids(self):
+        from app.api.im import router
+
+        app = FastAPI()
+        app.include_router(router)
+        webhook = app.openapi()["paths"]["/api/v1/im/webhooks/{connection_id}"]
+        self.assertEqual(webhook["get"]["operationId"], "im_webhook_get")
+        self.assertEqual(webhook["post"]["operationId"], "im_webhook_post")
+
     def test_migration_matches_models_and_merges_existing_heads(self):
         migration = importlib.import_module("migrations.versions.0065_im_transport")
         merged = importlib.import_module("migrations.versions.0066_merge_im_transport")
@@ -66,8 +75,13 @@ class IMPrimitiveTests(unittest.TestCase):
                          {"0064_usage_attribution", "0063_plugin_recommendation"})
         # Keep the published main revision intact while new revisions fit the
         # original 32-character boundary; PostgreSQL widens its version column.
+        # Local adaptation: fork chain 0098-0102 uses longer descriptive names.
         self.assertEqual({item.revision for item in script.walk_revisions() if len(item.revision) > 32},
-                         {"0067_merge_release_account_ownership"})
+                         {"0067_merge_release_account_ownership",
+                          "0098_integration_ingest_token_hash",
+                          "0100_approval_decision_actor_unique",
+                          "0101_approval_request_active_gate_unique",
+                          "0102_merge_upstream_main_20261202"})
         self.assertTrue(all(len(item.revision) <= 64 for item in script.walk_revisions()))
         engine = create_engine("sqlite://")
         self.addCleanup(engine.dispose)

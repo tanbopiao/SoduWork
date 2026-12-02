@@ -5,51 +5,65 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import timezone
+from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import or_, select
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import automation_models as am
 from .. import models
 from .task_access import publish_owner
-from . import (task_events, workflow_contracts, workflow_control, resource_leases,
+from . import (ai_exec, deployments, release_control, task_events,
+               workflow_contracts, workflow_control, resource_leases,
                workflow_inputs)
 from .workflow_executors import (
     MANUAL_REWORK_MAX_ROUNDS,
     _begin_rework,
     _descendants,
+    _execute_ai,
 )
 from .workflow_schedule import (
     _claim_outbox,
     _requeue_capacity_wait,
     _requeue_claimed_outbox,
     _schedule,
+    _schedule_locked,
 )
 from .workflow_poll import (
     _execute_node,
+    _forget_ai_unreachable,
+    _forget_output_settle,
     _node_config,
     _poll_node,
     _restore_ai_route,
+    _wait_for_output_settle,
     recover_ai_output,
     reconcile_terminal_execution,
 )
 from .workflow_states import (
     _OUTBOX_BATCH,
+    _HUMAN_POLL_RESERVE,
+    _MACHINE_POLL_STATES,
+    _POLL_STATES,
+    _RUN_POLL_BATCH,
     _RunnerCapacityBusy,
     _WORKFLOW_LEASE_SECONDS,
     _WORKFLOW_OWNER,
     _latest_nodes,
     _nodes,
+    _version,
 )
 from .workflow_delivery import (
+    _completion_decision,
+    _node_timed_out,
     merge_conflict_rework_feedback as _merge_conflict_rework_feedback,
     rework_evidence as _rework_evidence,
 )
 from .workflow_contracts import stored_rework_policy
 from .workflow_runs import (
-    _event, _now, execution_route, list_runs, node_api, redispatch_running_gate,
-    retry_failed_gate, retry_failed_quality, run_api, start, start_from_evidence,
+    _bind_single_project_repo, _event, _ms, _now, execution_preferences, execution_route,
+    list_runs, node_api, redispatch_running_gate, retry_failed_gate, retry_failed_quality,
+    run_api, run_summary, start, start_from_evidence,
 )
 
 log = logging.getLogger("uvicorn.error")
@@ -59,6 +73,26 @@ _all_files = workflow_inputs.all_files
 _requirement_manifest = workflow_inputs.requirement_manifest
 _plugin_skills = workflow_inputs.plugin_skills
 _validate = workflow_inputs.validate
+
+
+async def _poll_candidates(session: AsyncSession, now: datetime) -> list[tuple[str, datetime | None]]:
+    run, lease = am.WorkflowRun, am.ResourceLease
+    query = (
+        select(run.id, run.last_polled_at)
+        .outerjoin(lease, and_(lease.resource_kind == "workflow-run", lease.resource_key == run.id))
+        .where(or_(lease.lease_until.is_(None), lease.lease_until <= now, lease.token == ""))
+        .order_by(func.coalesce(run.last_polled_at, run.created_at), run.created_at, run.id)
+    )
+    machine = (await session.execute(
+        query.where(run.state.in_(_MACHINE_POLL_STATES)).limit(_RUN_POLL_BATCH),
+    )).all()
+    # Give both queues service, and let either use the other's unused budget.
+    human_limit = max(_HUMAN_POLL_RESERVE, _RUN_POLL_BATCH - len(machine))
+    human = (await session.execute(
+        query.where(run.state == "waiting_human").limit(human_limit),
+    )).all()
+    candidates = [*machine[:_RUN_POLL_BATCH - len(human)], *human]
+    return [(run_id, last_polled_at) for run_id, last_polled_at in candidates]
 
 
 async def tick(session: AsyncSession) -> dict:
@@ -139,11 +173,9 @@ async def tick(session: AsyncSession) -> dict:
                     except Exception as exc:  # noqa: BLE001
                         await session.rollback()
                         log.warning("release workflow lease failed: %s", type(exc).__name__)
-        run_ids = list((await session.execute(select(am.WorkflowRun.id).where(
-            am.WorkflowRun.state.in_(("running", "queued", "waiting_human", "waiting_external"))
-        ).order_by(am.WorkflowRun.created_at).limit(100))).scalars().all())
+        candidates = await _poll_candidates(session, _now())
         stalled = polled = 0
-        for run_id in run_ids:
+        for run_id, last_polled_at in candidates:
             lease = None
             try:
                 lease = await resource_leases.acquire(
@@ -154,17 +186,35 @@ async def tick(session: AsyncSession) -> dict:
                 contended += 1
                 continue
             try:
-                run = await session.get(am.WorkflowRun, run_id)
-                if run is None or run.state not in (
-                        "running", "queued", "waiting_human", "waiting_external"):
+                # Record an attempt before callbacks so a failing poll rotates too.
+                # Keep the business timestamp used by workflow views and alerts.
+                polled_at = _now()
+                if last_polled_at is not None:
+                    previous = last_polled_at.replace(tzinfo=last_polled_at.tzinfo or timezone.utc)
+                    if polled_at <= previous:
+                        polled_at = previous + timedelta(microseconds=1)
+                claim = await session.execute(update(am.WorkflowRun).where(
+                    am.WorkflowRun.id == run_id,
+                    am.WorkflowRun.state.in_(_POLL_STATES),
+                    am.WorkflowRun.last_polled_at == last_polled_at,
+                ).values(
+                    last_polled_at=polled_at, updated_at=am.WorkflowRun.updated_at,
+                ).returning(am.WorkflowRun.id).execution_options(synchronize_session=False))
+                if claim.scalar_one_or_none() is None:
+                    contended += 1
+                    await session.rollback()
                     continue
-                latest = await _latest_nodes(session, run.id)
+                await session.commit()
+                polled_run = await session.get(am.WorkflowRun, run_id, populate_existing=True)
+                if polled_run is None or polled_run.state not in _POLL_STATES:
+                    continue
+                latest = await _latest_nodes(session, polled_run.id)
                 for nr in latest.values():
                     if nr.state in ("running", "waiting_human", "waiting_external"):
-                        await _poll_node(session, run, nr)
+                        await _poll_node(session, polled_run, nr)
                 await session.commit()
-                await _schedule(session, run)
-                stalled += await _watch_stalled(session, run)
+                await _schedule(session, polled_run)
+                stalled += await _watch_stalled(session, polled_run)
                 polled += 1
             except Exception:  # noqa: BLE001
                 await session.rollback()
@@ -178,7 +228,7 @@ async def tick(session: AsyncSession) -> dict:
                         log.warning("release workflow poll lease failed: %s",
                                     type(exc).__name__)
         return {"outbox": processed, "candidates": len(outbox_ids),
-                "runs": len(run_ids), "polled": polled,
+                "runs": len(candidates), "polled": polled,
                 "contended": contended, "capacityWaiting": capacity_waits,
                 "stalled": stalled}
 

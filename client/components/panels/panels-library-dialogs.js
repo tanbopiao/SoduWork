@@ -172,10 +172,13 @@
       const placeholder = options.placeholder || '输入文件夹名称';
       const confirm = options.confirm || '创建';
       const maxLength = Number(options.maxLength) || 120;
+      const completeFilename = options.completeFilename
+        ? '<button type="button" data-library-complete-filename>' + esc(options.completeFilename) + '</button>' : '';
       dialog.innerHTML = '<form class="library-folder-editor" method="dialog">' +
         '<header class="library-folder-editor-head"><div><b id="libraryFolderDialogTitle">' + esc(title) + '</b><span>' + esc(description) + '</span></div><button type="button" class="library-folder-editor-close" data-library-folder-cancel aria-label="关闭">×</button></header>' +
         '<div class="library-folder-editor-body"><label>' + esc(label) + '<input type="text" data-library-folder-name maxlength="' + maxLength + '" placeholder="' + esc(placeholder) + '" value="' + esc(value) + '" required></label></div>' +
-        '<footer class="library-folder-editor-foot"><button type="button" data-library-folder-cancel>取消</button><button type="submit" class="library-folder-editor-save">' + esc(confirm) + '</button></footer></form>';
+        '<footer class="library-folder-editor-foot"><button type="button" data-library-folder-cancel>取消</button>' + completeFilename +
+        '<button type="submit" class="library-folder-editor-save">' + esc(confirm) + '</button></footer></form>';
       const form = dialog.querySelector('form');
       const input = dialog.querySelector('[data-library-folder-name]');
       const finish = value => {
@@ -190,11 +193,15 @@
       dialog.querySelectorAll('[data-library-folder-cancel]').forEach(close => close.addEventListener('click', () => finish('')));
       dialog.addEventListener('cancel', event => { event.preventDefault(); finish(''); });
       dialog.addEventListener('click', event => { if (event.target === dialog) finish(''); });
-      form.addEventListener('submit', event => {
-        event.preventDefault();
+      const submitName = useCompleteFilename => {
         const name = input.value.trim();
         if (!name) { input.focus(); return; }
-        finish(name);
+        finish(useCompleteFilename ? { filename: name } : name);
+      };
+      dialog.querySelector('[data-library-complete-filename]')?.addEventListener('click', () => submitName(true));
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        submitName(false);
       });
       document.body.appendChild(dialog);
       if (typeof dialog.showModal === 'function') dialog.showModal();

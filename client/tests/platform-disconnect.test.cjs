@@ -138,14 +138,20 @@ test('cleanup failure stays visibly disconnected and can be retried without foll
   assert.equal((await f.service.disconnect('wecom')).ok, true);
 });
 test('failure to persist the fence cannot report a successful disconnect', async t => {
-  const f = fixture(t), write = fs.writeFileSync;
+  const f = fixture(t), rename = fs.renameSync;
+  const scope = runtime.platformScope(f.app, f.state.identity, 'wecom');
+  const account = runtime.paths(f.app, 'wecom', scope).account;
+  const started = life.begin(f.app, 'wecom', scope, false);
+  const saved = life.finish(f.app, 'wecom', scope, started.revision);
   await f.service.refresh('wecom');
-  t.mock.method(fs, 'writeFileSync', (file, ...args) => {
+  t.mock.method(fs, 'renameSync', (temporary, file) => {
     if (String(file).endsWith(life.MARKER)) throw Object.assign(Error('denied'), { code: 'EACCES' });
-    return write(file, ...args);
+    return rename(temporary, file);
   });
   const result = await f.service.disconnect('wecom');
   assert.equal(result.ok, false); assert.equal(result.connected, false); assert.equal(result.disconnected, false);
+  assert.deepEqual(life.read(f.app, 'wecom', scope), { schema: 1, ...saved });
+  assert.deepEqual(fs.readdirSync(account), [life.MARKER]);
   const before = f.state.calls.length;
   assert.equal((await f.service.refresh('wecom')).connected, false);
   assert.equal((await f.service.status('wecom')).state, 'error');
@@ -202,6 +208,71 @@ test('Feishu local credentials are cleared even when Hub disable fails; retry on
   const afterRestart = await restarted.status('feishu');
   assert.equal(afterRestart.disconnected, true); assert.equal(afterRestart.ok, false); assert.equal(afterRestart.state, 'error');
   assert.equal((await f.service.disconnect('feishu')).ok, true); assert.equal(attempts, 2);
+});
+test('Feishu explicitly recovers a truncated marker and preserves the proven legacy binding across a failed Hub request', async t => {
+  const f = fixture(t), scope = runtime.platformScope(f.app, f.state.identity, 'feishu');
+  const account = runtime.paths(f.app, 'feishu', scope).account;
+  const other = runtime.paths(f.app, 'feishu', runtime.platformScope(f.app, identity('two'), 'feishu')).account;
+  const binding = { id: 'previous-' + scope.slice(0, 23), url: 'http://127.0.0.1:23456/mcp' };
+  Object.assign(f.options.safeStorage, { isEncryptionAvailable: () => true, getSelectedStorageBackend: () => 'fixture',
+    encryptString: text => Buffer.from(text), decryptString: bytes => bytes.toString() });
+  feishu.save(f.app, scope, { bearer: 'fixture', port: 23456, registration: binding }, f.options.safeStorage);
+  fs.writeFileSync(path.join(other, 'connection.json'), 'other owner');
+  fs.writeFileSync(path.join(account, life.MARKER), '{"schema":1,');
+  const restore = t.mock.method(feishu, 'restore', async () => { throw Error('blocked before restore'); });
+  const row = { ...binding, name: 'feishu', type: 'http', enabled: true };
+  let online = false, disables = 0;
+  t.mock.method(global, 'fetch', async (_url, options) => {
+    const fence = life.read(f.app, 'feishu', scope);
+    assert.equal(fence.disconnected, true);
+    assert.deepEqual(fence.registration, binding);
+    assert.equal(fs.existsSync(path.join(account, 'connection.json')), false);
+    if (!online) throw Error('temporary Hub outage');
+    if (options.method === 'PATCH') {
+      assert.deepEqual(JSON.parse(options.body).changes, [{ kind: 'personal', id: binding.id, enabled: false }]);
+      disables++;
+      row.enabled = false;
+    }
+    return { ok: true, json: async () => ({ personal: [row, { id: 'unrelated', name: 'feishu', enabled: true }] }) };
+  });
+
+  const status = await f.service.refresh('feishu');
+  assert.equal(status.state, 'error');
+  assert.equal(status.recoveryRequired, true);
+  assert.equal(restore.mock.callCount(), 0);
+  await assert.rejects(f.service.connect('feishu'), /连接状态记录已损坏/);
+  const result = await f.service.disconnect('feishu');
+  assert.equal(result.disconnected, true);
+  assert.equal(result.ok, false);
+  assert.equal(fs.existsSync(path.join(account, 'connection.json')), false);
+  const restarted = connections.create(f.options);
+  t.after(() => restarted.close());
+  assert.equal((await restarted.status('feishu')).recoveryRequired, true);
+  await assert.rejects(restarted.connect('feishu'), /先完成本机断开/);
+  online = true;
+  assert.equal((await restarted.disconnect('feishu')).ok, true);
+  assert.equal(disables, 1);
+  assert.equal(fs.readFileSync(path.join(other, 'connection.json'), 'utf8'), 'other owner');
+});
+test('Feishu marker recovery clears local authorization without changing an unverified Hub registration', async t => {
+  const f = fixture(t), scope = runtime.platformScope(f.app, f.state.identity, 'feishu');
+  const account = runtime.paths(f.app, 'feishu', scope).account;
+  fs.writeFileSync(path.join(account, life.MARKER), '{"schema":1,');
+  fs.writeFileSync(path.join(account, 'connection.json'), 'unreadable fixture');
+  const row = { id: feishu.registrationId(scope), type: 'http', name: 'feishu', url: 'http://127.0.0.1:23456/mcp', enabled: true };
+  const requests = [];
+  t.mock.method(global, 'fetch', async (_url, options) => {
+    requests.push(options.method);
+    return { ok: true, json: async () => ({ personal: [row] }) };
+  });
+  const blocked = await f.service.disconnect('feishu');
+  assert.equal(blocked.disconnected, true);
+  assert.equal(blocked.recoveryRequired, true);
+  assert.match(blocked.reason, /在连接器设置中核对/);
+  assert.equal(fs.existsSync(path.join(account, 'connection.json')), false);
+  row.enabled = false;
+  assert.equal((await f.service.disconnect('feishu')).ok, true);
+  assert.deepEqual(requests, ['GET', 'GET']);
 });
 test('Feishu late restore respects cancellation before credentials or status can be restored', async t => {
   const f = fixture(t), pending = deferred(); let signal, stopped = 0;

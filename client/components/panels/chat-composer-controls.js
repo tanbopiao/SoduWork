@@ -16,6 +16,13 @@
     const nativeMode = state => state.adapterId === 'codex' && !state.cloudHandoff && Boolean(effortView());
     let catalogScope = '', lastScope = '', catalogLoads = 0, catalogFlight = null, catalogVersion = 0;
     let catalogState = { scope: '', status: 'idle', reason: '' };
+    // Account-mode runtimes own their model list. Codex enumerates it from a
+    // local cache; custom ACP agents cannot be enumerated client-side at all.
+    // An empty account directory is a read limitation, not an absence of
+    // usable models — the Agent's own default still answers — so Send must
+    // stay available for those scopes. Holds the last scope that resolved to
+    // an account-mode runtime read locally (cloud handoff keeps fail-closed).
+    let catalogNativeScope = '';
     const MODEL_WAIT_MS = 12000;
     const modelErrors = new WeakSet();
     const automaticSelections = new WeakMap();
@@ -46,8 +53,9 @@
       const state = options.state(), selected = state.selection?.model || state.model;
       const name = state.selection?.name || selected?.id || '';
       const current = catalogState.scope === modelScope() ? catalogState : { status: 'idle', reason: '' };
+      const accountDefault = catalogNativeScope === modelScope();
       return { status: current.status, reason: current.reason,
-        blocked: state.adapterId !== 'codex' && (!name || selected?.unavailable === true) &&
+        blocked: state.adapterId !== 'codex' && !accountDefault && (!name || selected?.unavailable === true) &&
           ['loading', 'empty', 'error'].includes(current.status) };
     }
     function paintCatalogStatus() {
@@ -307,6 +315,12 @@
             const runtime = catalog?.ok && catalog.runtimes?.find(item => item.id === adapter);
             if (!runtime) throw new Error('Agent catalog unavailable');
             native = runtime.modelMode === 'account';
+            // An account-mode Agent answers with its own default model even when
+            // the client cannot enumerate its list (custom ACP agents have no
+            // readable catalog at all). Exempt this scope from the send block;
+            // cloud handoff keeps the fail-closed behavior.
+            if (native && !current.cloudHandoff) catalogNativeScope = scope;
+            else if (!native && catalogNativeScope === scope) catalogNativeScope = '';
             response = native ? (current.cloudHandoff ? { models: [] } : await read(global.soduWorkAPI.conversationSession.runtimeModels(adapter))) :
               await read(global.SoduWorkAPI.myModels({ localDefaults: !current.cloudHandoff }));
             break;

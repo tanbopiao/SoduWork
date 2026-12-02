@@ -524,8 +524,12 @@ def attachment_to_api(a) -> dict[str, Any]:
     role = attachment_role(a)
     evidence_meta = getattr(a, "evidence_meta", None) or {}
     explicit_category = str(evidence_meta.get("category") or "").strip().lower()
-    category = explicit_category if explicit_category in {"primary", "supporting", "evidence", "internal"} else \
-        delivery_manifest.classify_name(a.filename, role=role, meta=evidence_meta)
+    if delivery_manifest.is_capture_path(a.filename):
+        category = "evidence"
+    elif explicit_category in {"primary", "supporting", "evidence", "internal"}:
+        category = explicit_category
+    else:
+        category = delivery_manifest.classify_name(a.filename, role=role, meta=evidence_meta)
     return {
         "id": a.id,
         "taskId": a.task_id,

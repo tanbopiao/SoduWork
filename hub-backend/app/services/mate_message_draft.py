@@ -118,7 +118,7 @@ async def complete(session, client, facts):
         raise HTTPException(503, "进展总结暂时不可用，请重试或手动填写") from None
     chunks = []
     for line in raw.splitlines():
-        if not line.startswith("data:") or "[DONE]" in line:
+        if not line.startswith("data:") or line[5:].strip() == "[DONE]":
             continue
         try:
             event = json.loads(line[5:].strip())

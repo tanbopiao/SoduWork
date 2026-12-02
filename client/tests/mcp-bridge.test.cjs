@@ -27,12 +27,20 @@ function run(args, env) {
 
 test('built-in HTTP MCP bridge is same-origin and expands only runtime credentials', async (t) => {
   const seen = [];
+  let droppedCreate = false;
   const server = http.createServer((request, response) => {
     let body = '';
     request.on('data', (chunk) => { body += chunk.toString(); });
     request.on('end', () => {
       const rpc = JSON.parse(body || '{}');
-      seen.push({ method: rpc.method, authorization: request.headers.authorization });
+      seen.push({ method: rpc.method, authorization: request.headers.authorization,
+        arguments: rpc.params?.arguments });
+      if (!droppedCreate && rpc.method === 'tools/call' &&
+          rpc.params.name === 'task_create' && rpc.params.arguments?.title === 'lost response') {
+        droppedCreate = true;
+        response.destroy();
+        return;
+      }
       const result = rpc.method === 'tools/list'
         ? { tools: [
           { name: 'task_list', description: 'List tasks', inputSchema: { properties: {} } },
@@ -65,6 +73,29 @@ test('built-in HTTP MCP bridge is same-origin and expands only runtime credentia
   assert.deepEqual(seen.map((item) => item.method),
     ['initialize', 'notifications/initialized', 'tools/list']);
   assert.ok(seen.every((item) => item.authorization === 'Bearer purpose-bound-mcp-ticket'));
+
+  const create = (args) =>
+    run(['call', 'soduwork', 'task_create', JSON.stringify(args)], {
+      SODUWORK_MCP_SERVERS_JSON: config,
+      SODUWORK_HUB_ORIGIN: origin,
+      SODUWORK_MCP_KEY: 'purpose-bound-mcp-ticket',
+    });
+  const first = await create({ title: 'fixture' });
+  assert.equal(first.code, 0, first.stderr);
+  const firstKey = seen.at(-1).arguments.idempotencyKey;
+  assert.match(firstKey, /^[a-f0-9-]{36}$/);
+  const second = await create({ title: 'fixture' });
+  assert.equal(second.code, 0, second.stderr);
+  assert.notEqual(seen.at(-1).arguments.idempotencyKey, firstKey);
+  const lost = await create({ title: 'lost response' });
+  assert.equal(lost.code, 1);
+  const key = /idempotencyKey=([a-f0-9-]{36})/.exec(lost.stderr)?.[1];
+  assert.ok(key, lost.stderr);
+  assert.equal(seen.at(-1).arguments.idempotencyKey, key);
+  const retry = await create({ title: 'lost response', idempotencyKey: key });
+  assert.equal(retry.code, 0, retry.stderr);
+  assert.equal(retry.stderr, '');
+  assert.deepEqual(seen.at(-1).arguments, { title: 'lost response', idempotencyKey: key });
 
   const restricted = JSON.stringify({ servers: { soduwork: {
     type: 'http', url: origin + '/api/v1/mcp', allowedTools: ['task_list'],

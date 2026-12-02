@@ -1,7 +1,8 @@
 """Catalog warnings must become pre-start blockers for repository-bound nodes."""
 import os
 import unittest
-from unittest.mock import AsyncMock, patch
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, Mock, patch
 
 os.environ.setdefault("AUTH_SECRET", "isolated-workflow-repository-tests")
 os.environ.setdefault("ADMIN_PASS", "isolated-workflow-repository-admin")
@@ -54,6 +55,39 @@ class WorkflowStartRepositoryTests(unittest.IsolatedAsyncioTestCase):
         await self.session.commit()
         run = await workflow_runs.start(self.session, self.task, self.binding, {}, notify=False)
         self.assertEqual(run.state, "running")
+
+    async def test_dispatch_keeps_original_conversation_instruction_while_source_desktop_is_offline(self):
+        from app.services import agent_route_selection, ai_exec, runner_hub, workflow_engine
+
+        turn = {"conversationId": "local-chat", "turnId": "original-turn"}
+        self.session.add(models.Client(id="desktop", platform="win32", auth_state="active", user_ref="owner"))
+        self.task.owner_client_id = "desktop"
+        self.task.work_routing = {"conversationTurn": {**turn, "executor": "workflow", "state": "running"}}
+        self.version.workflow = {"nodes": [{"key": "prepare", "type": "ai"}]}
+        await self.session.commit()
+        instruction = "Keep the original workflow input"
+        dispatch = Mock(return_value={"ok": True, "issueId": "workflow-ref", "provider": "runner",
+                                      "runnerId": "execution-runner"})
+        with patch.object(runner_hub, "for_client", return_value=None), \
+                patch.object(agent_route_selection, "resolve_sync", return_value={"agent": {"name": "fixture"}}), \
+                patch.object(ai_exec, "dispatch_sync", dispatch):
+            run = await workflow_runs.start(self.session, self.task, self.binding, {}, actor_id="owner",
+                                            instruction=instruction, conversation_turn=turn, notify=False)
+            run_id = run.id
+            self.session.expire_all()
+            saved = await self.session.get(am.WorkflowRun, run_id)
+            self.assertEqual(saved.context["instruction"], instruction)
+            clock = datetime.now(timezone.utc) + timedelta(seconds=2)
+            with patch.object(workflow_engine, "_now", return_value=clock):
+                await workflow_engine.tick(self.session)
+                await workflow_engine.tick(self.session)
+
+        node = (await self.session.scalars(select(am.NodeRun).where(am.NodeRun.run_id == run_id))).one()
+        outbox = (await self.session.scalars(select(am.WorkflowOutbox).where(am.WorkflowOutbox.run_id == run_id))).one()
+        self.assertEqual((node.state, node.attempt, outbox.status), ("running", 1, "done"))
+        self.assertEqual(node.executor["ref"], "workflow-ref")
+        dispatch.assert_called_once()
+        self.assertIn(instruction, dispatch.call_args.args[4]["brief"])
 
     async def test_unique_ready_project_repository_is_still_inherited(self):
         self.session.add(models.Project(id="project", name="Fixture"))

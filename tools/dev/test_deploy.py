@@ -25,7 +25,7 @@ class DeployTests(unittest.TestCase):
         other = deploy.initialize(Path(self.temp.name) / "other", create=True, port=None, origin=None)
         for key in (*deploy.SECRET_KEYS, "project"):
             self.assertNotEqual(first[key], other[key])
-        self.assertNotIn(first["adminPassword"], str(deploy.compose_command("docker", self.state, first)))
+        self.assertNotIn(first["adminPassword"], str(deploy.compose_command("docker", self.state / "empty.env", first)))
 
     def test_unrelated_data_and_corrupt_settings_not_overwritten(self):
         self.state.mkdir()
@@ -73,17 +73,55 @@ class DeployTests(unittest.TestCase):
 
     def test_env_cannot_redirect_project_or_database(self):
         config = deploy.initialize(self.state, create=True, port=None, origin=None)
-        with patch.dict(os.environ, {"COMPOSE_FILE": "private-production.yaml", "DATABASE_URL": "production",
-                                     "SODUWORK_DB_PASSWORD": "wrong", "HTTPS_PROXY": "permitted-proxy"}):
+        with patch.dict(os.environ, {
+            "COMPOSE_FILE": "another-project.yaml", "COMPOSE_ENV_FILES": "another-deployment.env",
+            "DATABASE_URL": "other-db", "JIYONG_DATABASE_URL": "other-db", "AUTH_SECRET": "other-secret",
+            "ARTIFACT_STAGING_DIR": "other-directory", "SODUWORK_DB_PASSWORD": "wrong",
+            "https_proxy": "permitted-proxy", "DOCKER_CONTEXT": "desktop-linux",
+            "DOCKER_CONFIG": "docker-config", "SYSTEMROOT": "system", "USERPROFILE": "profile",
+        }, clear=True):
             env = deploy.environment(config)
-        self.assertNotIn("COMPOSE_FILE", env)
-        self.assertNotIn("DATABASE_URL", env)
+        for key in ("COMPOSE_FILE", "COMPOSE_ENV_FILES", "DATABASE_URL", "JIYONG_DATABASE_URL",
+                    "AUTH_SECRET", "ARTIFACT_STAGING_DIR"):
+            self.assertNotIn(key, env)
         self.assertEqual(env["SODUWORK_DB_PASSWORD"], config["databasePassword"])
-        self.assertEqual(env["HTTPS_PROXY"], "permitted-proxy")
-        args = deploy.compose_command("docker", self.state, config)
+        proxy_key = "HTTPS_PROXY" if os.name == "nt" else "https_proxy"
+        self.assertEqual(env[proxy_key], "permitted-proxy")
+        self.assertEqual(env["DOCKER_CONTEXT"], "desktop-linux")
+        self.assertEqual(env["DOCKER_CONFIG"], "docker-config")
+        self.assertEqual(env["SYSTEMROOT"], "system")
+        self.assertEqual(env["USERPROFILE"], "profile")
+        args = deploy.compose_command("docker", self.state / "empty.env", config)
         self.assertIn("--env-file", args)
         self.assertEqual(args[-1], "-")
         self.assertIn(str(deploy.COMPOSE.parent), args)
+
+    def test_up_supplies_fresh_empty_env_and_preserves_existing_private_settings(self):
+        deploy.initialize(self.state, create=True, port=None, origin=None)
+        stored = self.state / "deployment.json"
+        old_env = self.state / "compose.empty.env"
+        old_env.write_text("JIYONG_DATABASE_URL=other-db\n", encoding="utf-8")
+        unchanged_settings = stored.read_bytes()
+        observed = []
+
+        def compose(command, *, env, input, **_):
+            env_file = Path(command[command.index("--env-file") + 1])
+            observed.append(env_file)
+            self.assertEqual(env_file.read_bytes(), b"")
+            self.assertNotEqual(env_file, old_env)
+            self.assertNotIn("JIYONG_DATABASE_URL", env)
+            self.assertIn('JIYONG_DATABASE_URL: ""', input)
+
+        with patch.dict(os.environ, {"JIYONG_DATABASE_URL": "other-db"}), \
+                patch.object(deploy.shutil, "which", return_value="docker"), \
+                patch.object(deploy, "docker_ready"), patch.object(deploy.subprocess, "run", side_effect=compose), \
+                patch("sys.stdout", io.StringIO()):
+            self.assertEqual(deploy.main(["up", "--no-build", "--data-dir", str(self.state)]), 0)
+
+        self.assertEqual(len(observed), 1)
+        self.assertFalse(observed[0].exists())
+        self.assertEqual(stored.read_bytes(), unchanged_settings)
+        self.assertEqual(old_env.read_text(encoding="utf-8"), "JIYONG_DATABASE_URL=other-db\n")
 
     def test_remote_docker_is_rejected_before_mutation(self):
         with patch.dict(os.environ, {"DOCKER_HOST": "tcp://production.example:2376"}), patch.object(deploy.subprocess, "run") as run:

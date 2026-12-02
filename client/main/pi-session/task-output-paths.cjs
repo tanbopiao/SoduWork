@@ -4,7 +4,7 @@ const contract = require('../conversation/delivery-contract');
 const {safeRelative} = require('../conversation/delivery-package');
 const path = require('node:path');
 const {realpath} = require('node:fs/promises');
-const {withJournal} = require('./outputs');
+const {withVerifiedJournal} = require('./outputs');
 
 function pathKey(name) {
   return process.platform === 'win32' ? name.toLowerCase() : name;
@@ -81,7 +81,8 @@ async function extraRoots(snapshot, selected, {required, named}, cwd, turnId) {
   let files = scan?.files;
   if (turnId && journal?.turnId === turnId && !journal.truncated && journal.cwd && cwd) {
     const root = await realpath(cwd).catch(() => null);
-    if (root && path.relative(root, journal.cwd) === '') files = withJournal(scan, journal).files;
+    if (root && path.relative(root, journal.cwd) === '')
+      files = await withVerifiedJournal(files || [], cwd, root, journal);
   }
   return (files || []).filter(file => {
     if (!file.changedInTurn || !file.relative || file.processEvidence || excluded.has(file.path)) return false;

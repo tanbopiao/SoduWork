@@ -6,8 +6,10 @@ capabilities, personal-plugin snapshots and truthful run receipts.
 """
 from __future__ import annotations
 
-import math
 import copy
+import hashlib
+import json
+import math
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -19,7 +21,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import models
 from .model_reference_privacy import is_local_model_reference
-
 
 DIRECT_CAPABILITIES = ("browser", "computer", "office")
 _INPUT_KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
@@ -216,6 +217,10 @@ def apply_outcome(s, out: dict, now: datetime | None = None) -> dict:
         s.next_retry_at = None
         return {"retrying": False}
     s.last_error = (error_text(out.get("error")) or "执行失败")[:400]
+    if out.get("manualSubmissionRejected"):
+        # The user explicitly decides when to create another manual admission.
+        # Preserve any unrelated timer retry already on the schedule.
+        return {"retrying": False}
     plugin_mode = bool(str(getattr(s, "plugin_binding_id", "") or ""))
     limit = max(0, min(10, int(getattr(s, "retry_limit", 0) or 0)))
     count = max(0, int(getattr(s, "retry_count", 0) or 0))
@@ -342,7 +347,7 @@ async def begin_run(session: AsyncSession, s, trigger: str = "timer",
 
 async def claim_run(session: AsyncSession, s, trigger: str,
                     idempotency_key: str):
-    """Atomically claim one timer/retry occurrence and persist it before side effects.
+    """Atomically claim one occurrence and persist it before side effects.
 
     The unique database index is authoritative. A losing Hub reads the winner's receipt;
     an expired outer lease may resume a still-starting receipt after a crash.
@@ -363,6 +368,59 @@ async def claim_run(session: AsyncSession, s, trigger: str,
         if existing is None:
             raise
         return existing, False
+
+
+MANUAL_REJECTED = "MANUAL_SUBMISSION_REJECTED"
+MANUAL_UNCONFIRMED = "MANUAL_SUBMISSION_UNCONFIRMED"
+
+
+def manual_submission_key(client, schedule_id: str, submission_id: str) -> str:
+    if (not isinstance(submission_id, str) or submission_id in (".", "..")
+            or not re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", submission_id)):
+        raise ValueError("submissionId 必须为 1 至 128 位字母、数字、点、下划线或短横线")
+    scope = json.dumps([client.id, client.user_ref, schedule_id, submission_id],
+                       ensure_ascii=False, separators=(",", ":"))
+    return "manual-submission:" + hashlib.sha256(scope.encode()).hexdigest()
+
+
+async def find_manual_submission(session, key):
+    return await session.scalar(select(models.AiScheduleRun).where(models.AiScheduleRun.idempotency_key == key))
+
+
+def cloud_schedule_request_id(schedule_id: str, run_id: str) -> str:
+    return "schedule-" + hashlib.sha256((schedule_id + ":" + run_id).encode()).hexdigest()
+
+
+async def manual_cloud_handoff(session, run):
+    from ..conversation_handoff_models import ConversationHandoff
+    requested = ((run.receipt or {}).get("route") or {}).get("requested") or {}
+    if not (run.idempotency_key or "").startswith("manual-submission:") or not str(
+            requested.get("assigneeId") or "").startswith("runner:"):
+        return None
+    return await session.scalar(select(ConversationHandoff).where(
+        ConversationHandoff.owner_client_id == run.owner_client_id,
+        ConversationHandoff.owner_user_id == run.owner_user_id,
+        ConversationHandoff.transfer_id == cloud_schedule_request_id(run.schedule_id, run.id)))
+
+
+async def manual_submission_receipt(session, run) -> dict:
+    """Only observe an existing admission. In particular, never reissue a worker envelope."""
+    receipt = dict(run.receipt or {})
+    result = {"ok": True, "replayed": True, "scheduleRunId": run.id, "scheduleRunState": run.state}
+    if run.state in ("failed", "cancelled"):
+        return {**result, "submissionState": "failed", "error": run.error,
+                **({"code": MANUAL_REJECTED} if receipt.get("manualSubmissionRejected") else {})}
+    if run.state != "starting" or receipt.get("executionMode"):
+        return {**result, "submissionState": "accepted",
+                "conversationId": receipt.get("conversationId", "")}
+    # Cloud submission can commit before the schedule adapter receives its reply.
+    # Only a matching committed handoff proves acceptance; reading it must never resume it.
+    handoff = await manual_cloud_handoff(session, run)
+    if handoff is not None and handoff.phase == "committed":
+        return {**result, "submissionState": "accepted", "conversationId": handoff.transfer_id}
+    if handoff is not None and handoff.phase == "aborted":
+        return {**result, "submissionState": "failed", "error": handoff.error}
+    return {**result, "submissionState": "pending"}
 
 
 def apply_attempt_outcome(run, out: dict, now: datetime | None = None) -> None:

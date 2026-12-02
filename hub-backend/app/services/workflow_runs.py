@@ -666,7 +666,8 @@ async def _ensure_start_ready(session: AsyncSession, task: models.Task,
 async def _start_unlocked(session: AsyncSession, task: models.Task, binding: am.PluginBinding,
                 inputs: dict, actor_id: str = "", execution: dict | None = None,
                 instruction: str = "", repo_id: str = "", *,
-                notify: bool = True, entrypoint: str = "task", conversation_turn: dict | None = None) -> am.WorkflowRun:
+                notify: bool = True, entrypoint: str = "task", conversation_turn: dict | None = None,
+                run_id: str | None = None) -> am.WorkflowRun:
     from .conversation_turns import execution_instruction
     instruction = execution_instruction(instruction, conversation_turn)
     if not binding.enabled:
@@ -712,6 +713,7 @@ async def _start_unlocked(session: AsyncSession, task: models.Task, binding: am.
     if delivery_readiness:
         run_context["deliveryReadiness"] = delivery_readiness
     run = am.WorkflowRun(
+        **({"id": run_id} if run_id else {}),
         task_id=task.id, plugin_id=plugin.id, plugin_version_id=version.id,
         binding_id=binding.id, state="running", input=inputs,
         context=run_context, initiated_by=actor_id,
@@ -749,6 +751,23 @@ async def start(session: AsyncSession, task: models.Task, binding: am.PluginBind
                 inputs: dict, actor_id: str = "", execution: dict | None = None,
                 instruction: str = "", repo_id: str = "", *,
                 notify: bool = True, entrypoint: str = "task", conversation_turn: dict | None = None) -> am.WorkflowRun:
+    return await _start_locked(session, task, binding, inputs, actor_id, execution, instruction, repo_id,
+                               notify=notify, entrypoint=entrypoint, conversation_turn=conversation_turn)
+
+
+async def start_with_id(session: AsyncSession, task: models.Task, binding: am.PluginBinding,
+                        inputs: dict, *, run_id: str, actor_id: str = "", execution: dict | None = None,
+                        instruction: str = "", repo_id: str = "",
+                        conversation_turn: dict | None = None) -> am.WorkflowRun:
+    """Start or recover the same server-assigned workflow run for a task operation."""
+    return await _start_locked(session, task, binding, inputs, actor_id, execution, instruction, repo_id,
+                               conversation_turn=conversation_turn, run_id=run_id)
+
+
+async def _start_locked(session: AsyncSession, task: models.Task, binding: am.PluginBinding,
+                        inputs: dict, actor_id: str, execution: dict | None, instruction: str, repo_id: str, *,
+                        notify: bool = True, entrypoint: str = "task", conversation_turn: dict | None = None,
+                        run_id: str | None = None) -> am.WorkflowRun:
     from .task_requirements import ensure_executable
     ensure_executable(task)
     expected_owner = task.owner_client_id
@@ -757,6 +776,8 @@ async def start(session: AsyncSession, task: models.Task, binding: am.PluginBind
             session, "workflow-start", str(task.id), ttl_seconds=120,
             detail={"taskId": str(task.id), "bindingId": str(binding.id)})
     except resource_leases.LeaseBusy as exc:
+        if run_id:
+            raise
         raise ValueError("This task is already starting a workflow") from exc
     try:
         # Serialize against the conversation receipt as well as other workflows.
@@ -765,10 +786,17 @@ async def start(session: AsyncSession, task: models.Task, binding: am.PluginBind
         await session.refresh(task, with_for_update=True)
         if task.owner_client_id != expected_owner:
             raise ValueError("需求执行归属已变化，请刷新后重新安排")
+        if run_id:
+            current = await session.get(am.WorkflowRun, run_id)
+            if current is not None:
+                if current.task_id != task.id or current.binding_id != binding.id:
+                    raise ValueError("工作流运行标识已被其他操作使用")
+                return current
         ensure_available(task, conversation_turn, "workflow")
         return await _start_unlocked(
             session, task, binding, inputs, actor_id, execution, instruction,
-            repo_id, notify=notify, entrypoint=entrypoint, conversation_turn=conversation_turn)
+            repo_id, notify=notify, entrypoint=entrypoint, conversation_turn=conversation_turn,
+            run_id=run_id)
     except Exception:
         await session.rollback()
         # Rollback expires ORM objects in the caller's session.

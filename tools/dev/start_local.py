@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, suppress
 import errno
 import getpass
 import hashlib
@@ -16,6 +16,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 from urllib.error import URLError
 from urllib.request import ProxyHandler, build_opener
@@ -299,7 +300,7 @@ def serve(state: Path, config: dict, args) -> None:
     print("正在启动服务并准备数据库 / Starting SoduWork and applying database migrations...", flush=True)
     desktop = None
     desktop_output = None
-    with log.open("ab") as output:
+    with log.open("ab") as output, ExitStack() as session:
         child = subprocess.Popen([str(python), str(backend / "_soduwork_source_server.py"),
                                   "--port", str(args.port), "--host", args.host],
                                  cwd=backend, env=env, stdin=subprocess.PIPE,
@@ -308,6 +309,12 @@ def serve(state: Path, config: dict, args) -> None:
         try:
             # Cold migrations need a larger bounded budget on slower filesystems.
             wait_ready(child, base, log, timeout=600 if initializing else 90)
+            requests = None
+            if client is None:
+                try:
+                    requests = session.enter_context(browser_desktop_requests(state))
+                except (StartupError, OSError) as exc:
+                    print(f"Desktop attachment is unavailable: {exc}", file=sys.stderr, flush=True)
             print(f"\nSoduWork is ready: {base}\nAdministrator: {config['adminUser']}"
                   f"\nData and logs: {state}\nKeep this window open. Press Ctrl+C to stop."
                   f"\n启动成功！管理页面：{base}\n登录账号：{config['adminUser']}；密码为刚才自己设置的密码。"
@@ -323,18 +330,15 @@ def serve(state: Path, config: dict, args) -> None:
                       "Opening desktop. Sign in with the administrator account you created.\n"
                       "Quit the desktop application or press Ctrl+C here to stop this local session.", flush=True)
                 wait_session(child, desktop, state)
+            elif requests is not None:
+                wait_browser_session(child, state, env, base, requests)
             else:
                 wait_child(child)
             if child.returncode:
                 raise StartupError(f"The server exited unexpectedly. See {log}.")
         finally:
             if desktop is not None:
-                desktop.stdin.close()
-                try:
-                    desktop.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    pass
-                stop_child(desktop)
+                stop_desktop(desktop)
             if desktop_output is not None:
                 desktop_output.close()
             child.stdin.close()
@@ -395,12 +399,18 @@ def desktop_profile(state: Path) -> Path:
     return profile
 
 
+def activation_record(state: Path) -> bytes:
+    try:
+        with (desktop_profile(state) / "source-workspace-activation.json").open("rb") as stream:
+            return stream.read(513)
+    except FileNotFoundError:
+        return b""
+
+
 def request_workspace_activation(state: Path) -> bool:
     """Ask only the running desktop for this profile to show its workspace."""
     try:
-        endpoint = desktop_profile(state) / "source-workspace-activation.json"
-        with endpoint.open("rb") as stream:
-            raw = stream.read(513)
+        raw = activation_record(state)
         if len(raw) > 512:
             return False
         record = json.loads(raw)
@@ -471,6 +481,116 @@ def launch_desktop(state: Path, client: Path, env: dict, base: str, output) -> s
     return subprocess.Popen([shutil.which('node'), str(client / 'scripts/start-client.cjs')], cwd=client,
                             env=desktop_env, stdin=subprocess.PIPE, stdout=output,
                             stderr=subprocess.STDOUT, **spawn_options())
+
+
+@contextmanager
+def browser_desktop_requests(state: Path):
+    """Only the ready browser launcher consumes requests for this run and data directory."""
+    with tempfile.TemporaryDirectory(prefix=".soduwork-desktop-", dir=state, ignore_cleanup_errors=True) as temp:
+        requests = Path(temp)
+        with exclusive(requests):
+            yield requests
+
+
+def browser_session_alive(requests: Path) -> bool:
+    # Ignore directories left by a crashed launcher and links outside the private state.
+    lock = requests / "service.lock"
+    try:
+        if lock.resolve() != lock or not lock.is_file():
+            return False
+        with exclusive(requests):
+            return False
+    except DataDirectoryInUse:
+        return True
+    except (OSError, RuntimeError):  # Unreadable paths and symlink loops are not live owners.
+        return False
+
+
+def attach_to_browser_session(state: Path) -> bool | None:
+    """Return None for a desktop-first session or an owner without attach support."""
+    requests = next((path for path in state.resolve().glob(".soduwork-desktop-*") if browser_session_alive(path)), None)
+    if requests is None:
+        return None
+
+    ticket = requests / (secrets.token_hex(16) + ".request")
+    opened, failed = ticket.with_suffix(".opened"), ticket.with_suffix(".failed")
+    try:
+        ticket.touch(exist_ok=False)
+        print("正在请求原启动器打开桌面端 / Requesting desktop from the running Hub launcher. "
+              "First-time desktop setup may take several minutes.", flush=True)
+        deadline = time.monotonic() + 1800  # Allow cold dependency downloads to finish.
+        while time.monotonic() < deadline and browser_session_alive(requests):
+            if opened.exists():
+                return True
+            if failed.exists() or not ticket.exists():
+                return False
+            time.sleep(.25)
+        return False
+    except OSError:
+        return False
+    finally:
+        for marker in (ticket, opened, failed):
+            with suppress(OSError):
+                marker.unlink(missing_ok=True)
+
+
+def wait_browser_session(server, state: Path, env: dict, base: str, requests: Path) -> None:
+    desktop = None
+    previous_record = b""
+    try:
+        while server.poll() is None:
+            try:
+                tickets = [ticket for ticket in requests.glob("*.request")
+                           if not ticket.with_suffix(".opened").exists() and not ticket.with_suffix(".failed").exists()]
+            except OSError:
+                tickets = []  # Transient filesystem errors must not interrupt the Hub.
+            if tickets:
+                opened = False
+                try:
+                    if desktop is None or desktop.poll() is not None:
+                        if desktop is not None:
+                            desktop.stdin.close()
+                            desktop = None
+                        client = prepare_desktop(state, state / "startup.log")
+                        if server.poll() is not None:
+                            break
+                        if not any(ticket.is_file() for ticket in tickets):
+                            continue  # The requesting terminal cancelled during setup.
+                        previous_record = activation_record(state)
+                        with (state / "desktop.log").open("ab") as output:
+                            desktop = launch_desktop(state, client, env, base, output)
+                    # Wait for this Electron run's endpoint, including on a cold start.
+                    deadline = time.monotonic() + 45
+                    while server.poll() is None and desktop.poll() is None and time.monotonic() < deadline:
+                        if activation_record(state) != previous_record and request_workspace_activation(state):
+                            opened = True
+                            break
+                        time.sleep(.2)
+                except (StartupError, OSError, subprocess.SubprocessError) as exc:
+                    print(f"Could not open the attached desktop: {exc}", file=sys.stderr, flush=True)
+                for ticket in tickets:
+                    try:
+                        if ticket.is_file():
+                            ticket.with_suffix(".opened" if opened else ".failed").touch(exist_ok=False)
+                    except OSError as exc:
+                        # A sharing violation or a cancelled caller must not stop the Hub.
+                        print(f"Could not acknowledge a desktop request: {exc}", file=sys.stderr, flush=True)
+                        with suppress(OSError):
+                            ticket.unlink(missing_ok=True)
+            try:
+                server.wait(timeout=.5)
+            except subprocess.TimeoutExpired:
+                pass
+    finally:
+        if desktop is not None:
+            stop_desktop(desktop)
+
+
+def stop_desktop(desktop: subprocess.Popen) -> None:
+    desktop.stdin.close()
+    with suppress(subprocess.TimeoutExpired):
+        desktop.wait(timeout=5)
+    stop_child(desktop)
 
 
 def wait_session(server: subprocess.Popen, desktop: subprocess.Popen, state: Path) -> None:
@@ -546,6 +666,19 @@ def main(argv=None) -> int:
         return 0
     except DataDirectoryInUse as exc:
         if args.desktop and not args.prepare_only:
+            try:
+                attached = attach_to_browser_session(state)
+            except KeyboardInterrupt:
+                print("\nDesktop request cancelled.", file=sys.stderr)
+                return 130
+            if attached is not None:
+                if attached:
+                    print("桌面端已连接到原 Hub / Opened the desktop on the running Hub.", flush=True)
+                    return 0
+                print("追加桌面端失败，请查看原启动终端和 desktop.log 后重试。\n"
+                      "Could not open the attached desktop. Check the original launcher and desktop.log, then retry.",
+                      file=sys.stderr)
+                return 1
             if request_workspace_activation(state):
                 print("已唤起现有桌面工作区 / Reopened the existing desktop workspace.", flush=True)
                 return 0

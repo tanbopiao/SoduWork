@@ -1,4 +1,5 @@
 'use strict';
+const { confirmStarting } = require('../core/manual-schedule-submissions');
 
 // An automation is one ordinary message in a new ordinary chat. This worker
 // only hands off the immutable trigger and records its receipt; the chat engine
@@ -84,16 +85,16 @@ function createWorker({ identityOf, request, journal, conversation, catalog, loc
     }
   }
   function save(key, record) { journal.write(key, record); return record; }
-  async function acknowledge(identity, id, record, workerId = instanceId) {
+  async function acknowledge(identity, id, record, workerId = instanceId, startingReceipt = false) {
     try {
-      await request(identity, '/automation-conversations/' + encodeURIComponent(id) + '/state', {
+      return await request(identity, '/automation-conversations/' + encodeURIComponent(id) + '/state', {
         instanceId: workerId,
         conversationId: record.conversationId || '', state: record.state,
         error: record.error || '',
-      });
+      }, startingReceipt);
     } catch (error) {
       if (isAuthError(error)) throw error;
-      throw Object.assign(Error('回执连接暂不可用'), { code: 'RECEIPT_UNAVAILABLE' });
+      throw Object.assign(Error('回执连接暂不可用', { cause: error }), { code: 'RECEIPT_UNAVAILABLE' });
     }
   }
   async function processRun(identity, row) {
@@ -146,6 +147,11 @@ function createWorker({ identityOf, request, journal, conversation, catalog, loc
       await acknowledge(identity, row.id, record); return;
     }
     const input = claimed.input || {};
+    const keyed = claimed.keyedManualSubmission === true || record?.keyedManualSubmission === true;
+    const confirmChat = () => confirmStarting(async () => {
+      if (stopped || identityKey(await identityOf()) !== identityKey(identity)) return null;
+      return acknowledge(identity, row.id, { ...record, state: 'starting' }, instanceId, true);
+    }, row.id, instanceId, record.conversationId);
     try {
       if (claimed.conversationId && (!record || record.conversationId !== claimed.conversationId)) {
         /*
@@ -161,6 +167,11 @@ function createWorker({ identityOf, request, journal, conversation, catalog, loc
         record = save(key, { ...(record || {}), phase: 'adopted', state: 'running',
           conversationId: claimed.conversationId, error: '' });
         return;
+      }
+      if (keyed && record?.phase === 'created' && record.conversationId) {
+        // Recover a lost handshake before reattaching to the journaled chat.
+        // phase=sending is persisted before every first prompt and cannot enter this branch.
+        if (!await confirmChat()) return;
       }
       if (input.runId !== row.id || !String(input.text || '').trim()) throw Error('自动化输入不完整，本次未执行');
       if (input.text.length > 50000) throw Error('自动化内容超过单轮长度限制，请精简材料后重试；内容未被截断');
@@ -230,9 +241,14 @@ function createWorker({ identityOf, request, journal, conversation, catalog, loc
       // ordinary conversation immediately while the first prompt is submitted
       // and streamed there; the prompt itself is still persisted before the
       // running acknowledgement is sent.
+      if (keyed && (!String(opened.sessionId || '').trim() ||
+          (record?.conversationId && opened.sessionId !== record.conversationId))) throw Error('未能确认原会话，本次消息未发送');
       record = save(key, { ...record, phase: 'created', state: 'running', workerId: instanceId,
+        ...(keyed && { keyedManualSubmission: true }),
         conversationId: opened.sessionId });
-      await acknowledge(identity, row.id, { ...record, state: 'starting' });
+      if (keyed) {
+        if (!await confirmChat()) return;
+      } else await acknowledge(identity, row.id, { ...record, state: 'starting' });
       const currentIdentity = await identityOf();
       if (stopped || !currentIdentity || identityKey(currentIdentity) !== identityKey(identity)) throw Error('客户端停止或连接环境已切换，本次消息未发送');
       if (record.accessChoice && !require('./access-control/automation-access').matches(record.accessChoice, currentIdentity)) throw Error('连接账号已切换，本次消息未发送');

@@ -13,6 +13,15 @@ function fixture(seed = {}, bridge = {}, storage, internal = true, clock = { set
 }
 const legacy = 'http://192.0.2.10:8989';
 const unassigned = 'https://unassigned-legacy-hub.invalid';
+
+test('a malformed requirement attachment listing cannot be mistaken for an empty result', async () => {
+  const f = fixture({}, { deviceAuthBootstrap: async () => ({ ok: true, stored: true,
+    clientId: 'fixture-device', session: 'fixture-session', user: { id: 'fixture-user' }, expiresIn: 1800 }) });
+  await f.api.registerClient();
+  await assert.rejects(f.api.listAttachments('task'), /交付回执格式无效/);
+  assert.equal(new URL(f.requests.at(-1).url).pathname, '/api/v1/tasks/task/attachments');
+  assert.equal(f.api.online, true);
+});
 test('numeric-only Hub names cannot change the active endpoint', async t => {
   const endpoint = require('../main/hub-endpoint.cjs');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-numeric-hub-'));

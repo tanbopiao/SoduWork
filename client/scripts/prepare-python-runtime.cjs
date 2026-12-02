@@ -161,9 +161,11 @@ async function prepare({ root = path.resolve(__dirname, '..'), platform = proces
     } catch (_) { /* A missing, damaged or stale artifact is rebuilt in staging. */ }
     const archive = await fetchArchive(release, path.join(root, '.runtime-cache', 'python'));
     const stage = fs.mkdtempSync(path.join(runtimeParent, 'python-stage-'));
+    if (!stage.startsWith(runtimeParent + path.sep + 'python-stage-')) throw Error('Unsafe Python staging path');
     const built = path.join(stage, 'python');
     const backup = path.join(stage, 'previous');
     let preserveStage = false;
+    const failures = [];
     async function restorePrevious(originalError) {
       if (!fs.existsSync(backup)) throw originalError;
       try { await renameRuntime(backup, runtime); }
@@ -195,11 +197,18 @@ async function prepare({ root = path.resolve(__dirname, '..'), platform = proces
         }
         await restorePrevious(error);
       }
-      return runtime;
+    } catch (error) {
+      failures.push(error);
     } finally {
-      if (!stage.startsWith(runtimeParent + path.sep + 'python-stage-')) throw Error('Unsafe Python staging path');
-      if (!preserveStage) fs.rmSync(stage, { recursive: true, force: true });
+      try {
+        if (!preserveStage) fs.rmSync(stage, { recursive: true, force: true });
+      } catch (error) {
+        failures.push(error);
+      }
     }
+    if (failures.length > 1) throw new AggregateError(failures, 'Python runtime preparation and staging cleanup failed');
+    if (failures.length) throw failures[0];
+    return runtime;
   } finally {
     fs.closeSync(descriptor);
     fs.unlinkSync(lock);

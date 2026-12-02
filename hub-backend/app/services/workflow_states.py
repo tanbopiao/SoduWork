@@ -22,6 +22,10 @@ _SCHEDULE_LOCKS: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakVa
 _WORKFLOW_OWNER = resource_leases.default_owner("workflow")
 _WORKFLOW_LEASE_SECONDS = 15 * 60
 _OUTBOX_BATCH = 20
+_RUN_POLL_BATCH = 100
+_HUMAN_POLL_RESERVE = 20
+_MACHINE_POLL_STATES = ("running", "queued", "waiting_external")
+_POLL_STATES = (*_MACHINE_POLL_STATES, "waiting_human")
 
 
 class _RunnerCapacityBusy(RuntimeError):

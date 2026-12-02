@@ -77,6 +77,7 @@ async function assertFits(selector) {
     return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: innerWidth, height: innerHeight }; }, selector);
   assert.ok(rect.left >= -1 && rect.right <= rect.width + 1 && rect.top >= -1 && rect.bottom <= rect.height + 1, JSON.stringify(rect));
 }
+const failures = [];
 try {
   for (let index = 0; index < 50; index++) {
     try { page = await CdpPage.connect(await waitForPage(port, row => row.url.endsWith('/plugin-authoring.html'), 1000)); break; }
@@ -338,16 +339,23 @@ try {
   fs.writeFileSync(path.join(evidence, 'report.json'), JSON.stringify(report, null, 2));
   console.log(JSON.stringify({ ...report, evidence }));
 } catch (error) {
-  if (page) { await shot('failure').catch(() => {});
-    console.error(JSON.stringify({ error: String(error), runtime: page.takeRuntimeErrors(),
-      text: await page.run(() => document.body.innerText).catch(() => ''), checks, processLog }));
-  } else console.error(processLog);
-  throw error;
+  failures.push(error);
+  try {
+    if (page) { await shot('failure').catch(() => {});
+      console.error(JSON.stringify({ error: String(error), runtime: page.takeRuntimeErrors(),
+        text: await page.run(() => document.body.innerText).catch(() => ''), checks, processLog }));
+    } else console.error(processLog);
+  } catch (reportError) { failures.push(reportError); }
 } finally {
-  if (page) page.close();
-  if (process.platform === 'win32' && child.pid) spawnSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 5000 });
-  else child.kill();
-  await delay(400);
-  if (!path.resolve(root).startsWith(path.resolve(os.tmpdir()) + path.sep)) throw Error('Unexpected fixture cleanup path');
-  fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+  try {
+    if (page) page.close();
+    if (process.platform === 'win32' && child.pid) spawnSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 5000 });
+    else child.kill();
+    await delay(400);
+    if (path.resolve(root).startsWith(path.resolve(os.tmpdir()) + path.sep)) {
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+    } else failures.push(Error('Unexpected fixture cleanup path'));
+  } catch (error) { failures.push(error); }
 }
+if (failures.length > 1) throw new AggregateError(failures, 'Plugin authoring and failure handling failed');
+if (failures.length) throw failures[0];

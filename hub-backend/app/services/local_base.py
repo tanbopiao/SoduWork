@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 import uuid
+from collections import deque
 
 from . import codex_runtime_home as _codex_runtime_home
 from . import opencode_model_selection
@@ -619,9 +620,9 @@ def _record_terminal(ref: str, run: dict) -> None:
 
 
 
-def _read_events(ref: str, since: int = 0, limit: int = 400) -> list[dict]:
-    """Read archived activity when it is unavailable in memory after restart or buffer eviction."""
-    out: list[dict] = []
+def _read_events(ref: str, since: int = 0, limit: int = 400, *, tail: bool = False) -> list[dict]:
+    """Read one history page, or retain a bounded tail while scanning for restart recovery."""
+    out: list[dict] | deque[dict] = deque(maxlen=limit) if tail else []
     try:
         with open(os.path.join(_store_dir(ref), "events.jsonl"), encoding="utf-8") as f:
             for ln in f:
@@ -634,11 +635,13 @@ def _read_events(ref: str, since: int = 0, limit: int = 400) -> list[dict]:
                     continue
                 if int(it.get("seq") or 0) > since:
                     out.append(it)
+                    if not tail and limit > 0 and len(out) >= limit:
+                        break
     except FileNotFoundError:
         return []
     except Exception:  # noqa: BLE001
-        return out[:limit]
-    return out[:limit]
+        pass
+    return list(out)[:limit]
 
 
 # Cap raw diagnostic output to prevent excessive disk growth.
@@ -791,7 +794,7 @@ def _reclaim_missing() -> dict:
             run["accessReauthorizationRequired"] = True
             run["appliedAccessPolicy"] = {}
         run["seen"] = _load_baseline(ref)
-        run["lines"] = _read_events(ref, 0, 10 ** 9)[-_MEM_LINES:]
+        run["lines"] = _read_events(ref, 0, _MEM_LINES, tail=True)
         _restore_stream_checkpoint(run)
         # Resume sequence numbering from the maximum archived event, not throttled metadata.
         # Reusing an old sequence number would hide events from incremental clients.
@@ -993,8 +996,10 @@ def _env_for(prof: dict, cfg: dict, runtime_ref: str = "", *, require_model: boo
         env["SODUWORK_MCP_SERVERS_JSON"] = json.dumps(cfg["mcpConfig"], ensure_ascii=False)
     # Resolve plugin secrets only on the execution machine; plaintext enters only that subprocess environment.
     for target, source in dict((cfg or {}).get("runtimeSecrets") or {}).items():
-        if source in os.environ:
+        if str(target).upper() != "SODUWORK_HUB_ORIGIN" and source in os.environ:
             env[str(target)] = os.environ[str(source)]
+    if (cfg.get("llm") or {}).get("localOnly") is True:
+        env.pop("SODUWORK_HUB_ORIGIN", None)
     if prof is _PROFILES.get("opencode"):
         from .opencode_runtime_config import prepare_environment
         prepare_environment(env, runtime_root or _data_root())

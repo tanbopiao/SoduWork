@@ -1,5 +1,6 @@
 export default {
   "更新内容": "Release notes",
+  "多语言更新内容暂时无法加载。": "Localized release notes are temporarily unavailable.",
   "升级完整客户端": "Upgrade the full client",
   "系统会创建可追踪的升级任务，客户端下载并校验完整安装包后，由用户确认重启安装。确定下发": "The system creates a trackable upgrade task; after download and verification, the user confirms restart and install. Dispatch?",
   "设备当前离线。升级任务会持久排队，设备下次上线后自动领取，不会丢失。确定排队": "The device is offline. The upgrade stays queued and will be claimed when it comes online. Queue it?",

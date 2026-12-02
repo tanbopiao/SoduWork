@@ -4,12 +4,19 @@
   'use strict';
   let context = null, contextRequest = null, epoch = 0, reportSequence = 0;
   let view = '', selected = '', restoring = 0, scrollTimer = null;
+  let unrestoredReading = null;
   let ready = !global.__deskArgs, markReady;
   const workspaceReady = ready ? Promise.resolve() : new Promise(resolve => { markReady = resolve; });
   global.addEventListener?.('soduwork-workspace-ready', () => { ready = true; markReady?.(); });
   const api = () => global.soduWorkAPI;
   const scope = () => String(global.SoduWorkAPI?.taskStorageKey?.('ops') || '');
   const info = () => global.NativeChat?.sessionInfo?.() || {};
+  const chatScroll = () => global.document?.getElementById('nchatScroll');
+  function scrollState() {
+    const scroll = chatScroll(), state = scroll?.__soduworkScrollFollow;
+    return { scroll, interaction: state?.interaction || 0, intentUntil: state?.intentUntil || 0,
+      top: scroll?.scrollTop, follow: state?.follow === true };
+  }
 
   function readContext(fresh = false) {
     if (!fresh && context) return Promise.resolve(context);
@@ -32,7 +39,7 @@
     const chatId = selected || current.sessionId || global.WorkspaceShell?.activeChatId || '';
     if (!chatId) return row;
     row.chatId = String(chatId);
-    const scroll = global.document?.getElementById('nchatScroll');
+    const scroll = chatScroll();
     if (scroll && String(current.sessionId || '') === row.chatId) {
       row.reading = global.NativeChat?.readingPosition?.() || { top: Math.max(0, Number(scroll.scrollTop) || 0),
         follow: scroll.__soduworkScrollFollow ? scroll.__soduworkScrollFollow.follow === true :
@@ -44,7 +51,19 @@
   function record(key) {
     view = String(key || view || global.WorkspaceShell?.active || '');
     if (restoring || !view) return Promise.resolve(false);
-    const row = capture(view), sequence = ++reportSequence, capturedEpoch = epoch, capturedScope = scope();
+    const row = capture(view);
+    if (row.chatId && unrestoredReading?.chatId === row.chatId) {
+      const current = scrollState();
+      const followLatest = current.follow && !unrestoredReading.follow;
+      if (current.scroll !== unrestoredReading.scroll || current.interaction === unrestoredReading.interaction ||
+          (current.intentUntil === unrestoredReading.intentUntil && !followLatest)) {
+        unrestoredReading = { chatId: row.chatId, ...current };
+        return Promise.resolve(false);
+      }
+      if (current.top === unrestoredReading.top && !followLatest) return Promise.resolve(false);
+    }
+    unrestoredReading = null;
+    const sequence = ++reportSequence, capturedEpoch = epoch, capturedScope = scope();
     const publish = current => {
       if (!current || sequence !== reportSequence || capturedEpoch !== epoch || capturedScope !== scope() || restoring) return false;
       try { api()?.reportWorkspaceView?.({ ...row, ...current }); return true; }
@@ -93,15 +112,20 @@
     }
     if (saved.chatId && String(info().sessionId || '') === saved.chatId && saved.reading?.follow === false &&
         global.NativeChat?.restoreReadingPosition) {
-      await global.NativeChat.restoreReadingPosition(saved.reading, () => active(ticket));
+      let restored = false;
+      try { restored = await global.NativeChat.restoreReadingPosition(saved.reading, () => active(ticket)); }
+      catch (_) { /* A history read error leaves the opened conversation usable. */ }
       if (!active(ticket)) return false;
+      // Layout and close events also record the view. Preserve the saved
+      // bookmark until an interaction changes the fallback reading position.
+      if (!restored) unrestoredReading = { chatId: saved.chatId, ...scrollState() };
       restoring = 0; record(viewKey); return opened;
     }
     restoring = 0;
     const apply = () => {
       if (!active(ticket)) return;
       if (saved.chatId && String(info().sessionId || '') === saved.chatId && saved.reading?.follow === false) {
-        const scroll = global.document?.getElementById('nchatScroll');
+        const scroll = chatScroll();
         if (scroll && Number.isFinite(saved.reading.top)) {
           if (scroll.__soduworkScrollFollow?.pause) scroll.__soduworkScrollFollow.pause();
           else if (scroll.__soduworkScrollFollow) scroll.__soduworkScrollFollow.follow = false;
@@ -121,6 +145,7 @@
     const ticket = ++epoch;
     const begin = () => {
       reportSequence++; view = viewKey; selected = String(payload.chatId || '');
+      unrestoredReading = null;
       restoring = saved ? ticket : 0;
       if (saved) return restore(viewKey, payload, saved, opener, ticket).catch(() => {
         if (!active(ticket)) return false;
@@ -147,6 +172,7 @@
   }
 
   function scopeChanged() {
+    unrestoredReading = null;
     epoch++; reportSequence++; restoring = 0; selected = ''; context = null; contextRequest = null;
     const ticket = epoch;
     Promise.resolve(api()?.resetWorkspaceState?.()).then(value => {

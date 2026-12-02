@@ -181,8 +181,9 @@ class ScheduleRouterDomainTests(unittest.IsolatedAsyncioTestCase):
                     "preflight_my_schedule", "create_my_schedule", "update_my_schedule",
                     "delete_my_schedule", "my_schedule_runs", "run_my_schedule"]
         start = names.index(expected[0])
-        self.assertEqual(names[start - 1:start + len(expected) + 1],
-                         ["set_my_skills", *expected, "get_tasks"])
+        new_routes = ["read_manual_submission", "submit_manual_schedule"]
+        self.assertEqual(names[start - 1:start + len(expected) + len(new_routes) + 1],
+                         ["set_my_skills", *expected, *new_routes, "get_tasks"])
         for name in expected:
             self.assertIs(getattr(tasks, name), getattr(personal_schedules, name))
         start = names.index("my_models")
@@ -197,6 +198,8 @@ class ScheduleRouterDomainTests(unittest.IsolatedAsyncioTestCase):
                  ("POST", "/schedules/preflight"), ("POST", "/schedules"),
                  ("PUT", "/schedules/own"), ("DELETE", "/schedules/own"),
                  ("GET", "/schedules/own/runs"), ("POST", "/schedules/own/run"),
+                 ("GET", "/schedules/own/manual-submissions/key"),
+                 ("POST", "/schedules/own/manual-submissions/key"),
                  ("GET", "/my-models"), ("PUT", "/my-models"), ("POST", "/my-models/test")]
         for method, path in paths:
             response = await self.http.request(method, "/api/v1" + path)

@@ -29,10 +29,12 @@ function run(app,body) {
 }
 async function execute(app,body,checksum) {
   const base=path.resolve(os.tmpdir()),folder=fs.mkdtempSync(path.join(base,'soduwork-app-preflight-'));
+  if(path.dirname(path.resolve(folder))!==base || !path.basename(folder).startsWith('soduwork-app-preflight-'))throw Error('预检临时目录不在指定范围');
   const input=path.join(folder,'candidate.json'),output=path.join(folder,'result.json');
-  fs.writeFileSync(input,JSON.stringify(body),{mode:0o600});
   let result;
+  const failures=[];
   try {
+    fs.writeFileSync(input,JSON.stringify(body),{mode:0o600});
     const binary=process.versions.electron ? process.execPath : require('electron');
     const env={...process.env};
     // The native child is an Electron app, not a Node test-runner child.
@@ -65,11 +67,17 @@ async function execute(app,body,checksum) {
     fs.writeFileSync(path.join(evidence,'report.json'),JSON.stringify(result,null,2),{mode:0o600});
     const screenshot=path.join(folder,'first-screen.png');
     if(fs.existsSync(screenshot))fs.copyFileSync(screenshot,path.join(evidence,'first-screen.png'));
-    return result;
+  } catch(error) {
+    failures.push(error);
   } finally {
-    // Only remove our own freshly created, resolved temp directory.
-    if(path.dirname(path.resolve(folder))!==base || !path.basename(folder).startsWith('soduwork-app-preflight-'))throw Error('预检临时目录不在指定范围');
-    fs.rmSync(folder,{recursive:true,force:true,maxRetries:5,retryDelay:100});
+    try {
+      fs.rmSync(folder,{recursive:true,force:true,maxRetries:5,retryDelay:100});
+    } catch(error) {
+      failures.push(error);
+    }
   }
+  if(failures.length>1)throw new AggregateError(failures,'应用预检失败，且临时目录未能清理');
+  if(failures.length)throw failures[0];
+  return result;
 }
 module.exports={run,eligibility};
