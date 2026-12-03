@@ -11,10 +11,18 @@ from copy import deepcopy
 from fastapi import HTTPException
 from sqlalchemy import select
 
-from .. import automation_models as am, models
+from .. import automation_models as am
+from .. import models
 from ..schemas import attachment_to_api
-from . import (acceptance_evidence_refs, approval_routing, delivery_bundle,
-               gate_contract, release_control, requirement_review_access, task_access)
+from . import (
+    acceptance_evidence_refs,
+    approval_routing,
+    delivery_bundle,
+    gate_contract,
+    release_control,
+    requirement_review_access,
+    task_access,
+)
 
 _locks = weakref.WeakValueDictionary()
 log = logging.getLogger("uvicorn.error")
@@ -195,9 +203,7 @@ def _same_report(saved, incoming):
 
 async def apply(session, client, tid, body):
     # Serialize same-process decisions for SQLite, which lacks row-level locking.
-    # _apply additionally takes the task writer lock, so multi-worker SQLite
-    # deployments also serialize; the (request_id, user_id) unique constraint on
-    # ApprovalDecision remains the cross-process backstop.
+    # Production task and approval row locks also protect decisions across processes.
     lock = _locks.setdefault(tid, asyncio.Lock())
     async with lock:
         return await _apply(session, client, tid, body)
@@ -229,14 +235,14 @@ async def _apply(session, client, tid, body):
             body.get("requirementVersion") != task.requirement_version or
             (body.get("approvalId") != expected and not direct_retry)):
         raise HTTPException(409, "需求、交付版本或验收票已经变化，请重新发起验收")
-    report = validate_report(body, _criteria(task, request))
-    if report["verdict"] == "approve" and gate_contract.requires_manual_confirmation(artifact):
-        raise HTTPException(422, "本轮没有可自动核验的交付物，请使用手动验收确认实际结果")
     # A committed retry must not depend on a referenced attachment still being
     # present. Read the prior decision before resolving optional evidence.
     prior = (await session.execute(select(am.ApprovalDecision).where(
         am.ApprovalDecision.request_id == request.id,
         am.ApprovalDecision.user_id == actor.id))).scalars().first() if request is not None else None
+    report = validate_report(body, _criteria(task, request))
+    if report["verdict"] == "approve" and gate_contract.requires_manual_confirmation(artifact):
+        raise HTTPException(422, "本轮没有可自动核验的交付物，请使用手动验收确认实际结果")
     if direct_retry and not _same_report(saved.get("report"), report):
         raise HTTPException(409, "本次直验已有其他结论，请刷新后查看")
     if (prior is None and (request is None or request.status == "pending")

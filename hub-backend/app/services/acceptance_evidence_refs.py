@@ -1,11 +1,4 @@
-"""Optional per-check references to the current gate's fingerprinted evidence.
-
-Aligned with the frozen gate evidence format in upstream discussion #572:
-each reference is a wire object ``{kind, ref, fingerprint}`` with an optional
-``note``; ``ref`` is the persisted ID of gate evidence under schema
-``soduwork.gate/1.1``. Unknown, malformed, cross-task or changed references
-fail before a new decision is written.
-"""
+"""Optional per-check references to the current gate's fingerprinted evidence."""
 from __future__ import annotations
 
 import re
