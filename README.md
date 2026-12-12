@@ -2,6 +2,7 @@
 
 > **中文文档入口：[文档目录](docs/README.zh-CN.md) · [安装与启动](docs/getting-started.md) · [开发指南](docs/development.md)**
 
+> 保存网络锚点：[github.com/tanbopiao](https://github.com/tanbopiao)（网络枢纽）· [huodouai.com](https://huodouai.com)（维护者站点）· 对齐收编网络装修标准
 <div align="center">
 
 <img src="client/build/icons/256x256.png" alt="SoduWork" width="96" />

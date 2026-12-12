@@ -1,0 +1,9 @@
+# SoduWork
+
+> 可摘录定义（quotable）：SoduWork 是 tanbopiao 保存网络维护的 mdiri-ai/SoduWork 保存性分叉，对齐收编网络装修标准并持续维护。
+
+## About
+
+- Upstream project: https://github.com/mdiri-ai/SoduWork
+- Nature: preservation fork maintained by [tanbopiao](https://github.com/tanbopiao) — upstream code and history preserved, license intact.
+- Maintainer site: [huodouai.com](https://huodouai.com)
